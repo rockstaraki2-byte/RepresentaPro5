@@ -144,6 +144,40 @@ service cloud.firestore {
         && hasNoSensitiveFields(data);
     }
 
+    function validProductRepresentada(data) {
+      return !data.keys().hasAny(['representadaId'])
+        || (data.representadaId is string && data.representadaId.size() > 0
+          && exists(/databases/$(database)/documents/representadas/$(data.representadaId))
+          && get(/databases/$(database)/documents/representadas/$(data.representadaId))
+            .data.get('empresaRepresentacaoId', '') == data.empresaRepresentacaoId);
+    }
+
+    function productCodeClaimMatchesProductAfter(id, data) {
+      let productPath = /databases/$(database)/documents/produtos/$(data.productId);
+      let representadaPath = /databases/$(database)/documents/representadas/$(data.representadaId);
+      let product = getAfter(productPath).data;
+      return validTenantRecord(data, id)
+        && data.keys().hasAll(['representadaId', 'productId', 'codigo'])
+        && data.keys().hasOnly(['id', 'empresaRepresentacaoId', 'representadaId', 'productId', 'codigo'])
+        && id.matches('^code-[0-9a-f]{64}$')
+        && data.representadaId is string && data.representadaId.size() > 0
+        && data.productId is string && data.productId.matches('^prod-[0-9a-f]{64}$')
+        && data.codigo is string && data.codigo.size() > 0 && data.codigo.size() <= 100
+        && existsAfter(productPath)
+        && product.get('id', '') == data.productId
+        && product.get('empresaRepresentacaoId', '') == data.empresaRepresentacaoId
+        && product.get('representadaId', '') == data.representadaId
+        && product.get('codigo', '') == data.codigo
+        && exists(representadaPath)
+        && get(representadaPath).data.get('empresaRepresentacaoId', '') == data.empresaRepresentacaoId;
+    }
+
+    function staleProductCodeClaimCanBeReassigned() {
+      let oldProductPath = /databases/$(database)/documents/produtos/$(resource.data.productId);
+      return !exists(oldProductPath)
+        || get(oldProductPath).data.get('codigo', '') != resource.data.codigo;
+    }
+
     function validPermissions(data) {
       let permissions = data.get('permissoes', {});
       return !data.keys().hasAny(['permissoes'])
@@ -540,7 +574,12 @@ service cloud.firestore {
     }
 
     match /produtos/{id} {
-      allow get, list: if canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+      // Product creation checks deterministic product IDs and code reservations in one transaction.
+      allow get: if (resource == null && permissionEnabled('editarProdutos', false))
+        || (resource != null
+          && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+          && permissionEnabled('verProdutos', true));
+      allow list: if canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
         && permissionEnabled('verProdutos', true);
       allow create: if validTenantRecord(request.resource.data, id)
         && request.resource.data.keys().hasAll(['codigo', 'nome', 'precoVenda', 'unidade', 'ativo'])
@@ -549,6 +588,7 @@ service cloud.firestore {
         && request.resource.data.precoVenda is number
         && request.resource.data.unidade is string && request.resource.data.unidade.size() <= 40
         && request.resource.data.ativo is bool
+        && validProductRepresentada(request.resource.data)
         && permissionEnabled('editarProdutos', false)
         && canAccessTenant(request.resource.data.empresaRepresentacaoId);
       allow update: if validTenantRecord(request.resource.data, id)
@@ -557,6 +597,24 @@ service cloud.firestore {
         && permissionEnabled('editarProdutos', false) && canAccessTenant(resource.data.empresaRepresentacaoId);
       allow delete: if permissionEnabled('editarProdutos', false)
         && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''));
+    }
+
+    match /productCodeClaims/{id} {
+      allow get: if (resource == null && permissionEnabled('editarProdutos', false))
+        || (resource != null
+          && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+          && (permissionEnabled('verProdutos', true) || permissionEnabled('editarProdutos', false)));
+      allow list: if false;
+      allow create: if productCodeClaimMatchesProductAfter(id, request.resource.data)
+        && permissionEnabled('editarProdutos', false)
+        && canAccessTenant(request.resource.data.empresaRepresentacaoId);
+      allow update: if productCodeClaimMatchesProductAfter(id, request.resource.data)
+        && resource.data.empresaRepresentacaoId == request.resource.data.empresaRepresentacaoId
+        && resource.data.representadaId == request.resource.data.representadaId
+        && staleProductCodeClaimCanBeReassigned()
+        && permissionEnabled('editarProdutos', false)
+        && canAccessTenant(resource.data.empresaRepresentacaoId);
+      allow delete: if false;
     }
 
     match /pedidos/{id} {
