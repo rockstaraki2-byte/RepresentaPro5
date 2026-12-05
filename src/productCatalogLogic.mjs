@@ -1,0 +1,174 @@
+export function normalizeCatalogValue(value) {
+  return String(value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+export function normalizeDocumentValue(value) {
+  return String(value ?? '').replace(/\D/g, '');
+}
+
+export function matchesSearch(query, textValues = [], documentValues = []) {
+  const normalizedQuery = normalizeCatalogValue(query);
+  if (!normalizedQuery) return true;
+
+  if (textValues.some((value) => normalizeCatalogValue(value).includes(normalizedQuery))) {
+    return true;
+  }
+
+  const documentQuery = normalizedQuery.replace(/\b(cnpj|cpf)\b\s*:?\s*/g, '').trim();
+  const queryDigits = normalizeDocumentValue(documentQuery);
+  const hasNonDocumentText = /[^\d\s.\/-]/.test(documentQuery);
+  return !hasNonDocumentText && queryDigits.length > 0
+    && documentValues.some((value) => normalizeDocumentValue(value).includes(queryDigits));
+}
+
+function inCatalogScope(product, tenantId, representadaId) {
+  return product.representadaId === representadaId
+    && (!tenantId || product.empresaRepresentacaoId === tenantId);
+}
+
+function productSearchValues(product) {
+  return [
+    product.nome,
+    product.codigo,
+    product.descricao || '',
+    ...(Array.isArray(product.apelidos) ? product.apelidos : []),
+  ];
+}
+
+export function getCatalogSearchMatches(products, query, tenantId, representadaId) {
+  return products.filter((product) =>
+    inCatalogScope(product, tenantId, representadaId)
+      && product.ativo !== false
+      && matchesSearch(query, productSearchValues(product))
+  );
+}
+
+export function findEquivalentCatalogProduct(products, term, tenantId, representadaId) {
+  const normalizedTerm = normalizeCatalogValue(term);
+  if (!normalizedTerm) return undefined;
+
+  const matches = products.filter((product) =>
+    inCatalogScope(product, tenantId, representadaId)
+      && productSearchValues(product).some((value) => normalizeCatalogValue(value) === normalizedTerm)
+  );
+  return matches.find((product) => product.ativo !== false) || matches[0];
+}
+
+export function findCatalogCodeConflict(products, code, tenantId, representadaId) {
+  const normalizedCode = normalizeCatalogValue(code);
+  if (!normalizedCode) return undefined;
+
+  return products.find((product) =>
+    inCatalogScope(product, tenantId, representadaId)
+      && normalizeCatalogValue(product.codigo) === normalizedCode
+  );
+}
+
+export function suggestCatalogProductCode(products, tenantId, representadaId) {
+  const usedCodes = new Set(
+    products
+      .filter((product) => inCatalogScope(product, tenantId, representadaId))
+      .map((product) => normalizeCatalogValue(product.codigo)),
+  );
+
+  for (let number = 1; number <= 999999; number += 1) {
+    const candidate = `NOVO-${String(number).padStart(3, '0')}`;
+    if (!usedCodes.has(normalizeCatalogValue(candidate))) return candidate;
+  }
+
+  throw new Error('Não foi possível sugerir um código livre para esta representada.');
+}
+
+export function buildOrderItemFromProduct(product, draft, id) {
+  const quantity = Number(draft.quantidade);
+  const price = Number(draft.preco);
+  if (!Number.isInteger(quantity) || quantity <= 0) {
+    throw new Error('Informe uma quantidade inteira maior que zero.');
+  }
+  if (!Number.isFinite(price) || price < 0) {
+    throw new Error('Informe um preço unitário válido.');
+  }
+
+  const description = String(draft.descricao ?? product.nome).trim();
+  if (!description) throw new Error('A descrição do produto não pode ficar vazia.');
+
+  return {
+    id,
+    produtoId: product.id,
+    codigo: product.codigo,
+    descricao: description,
+    cor: String(draft.cor ?? '').trim() || undefined,
+    variacao: String(draft.variacao ?? '').trim() || undefined,
+    quantidade: quantity,
+    precoUnitario: price,
+    totalItem: quantity * price,
+  };
+}
+
+function sameCatalogIdentity(product, tenantId, representadaId, normalizedName) {
+  return Boolean(product)
+    && product.empresaRepresentacaoId === tenantId
+    && product.representadaId === representadaId
+    && normalizeCatalogValue(product.nome) === normalizedName;
+}
+
+/**
+ * Creates a product and its code reservation in one transaction. The store adapter
+ * keeps this module independent of Firebase so retries and concurrent requests
+ * can be tested with deterministic in-memory data.
+ */
+export async function createProductWithClaims(product, store) {
+  const tenantId = String(product.empresaRepresentacaoId ?? '').trim();
+  const representadaId = String(product.representadaId ?? '').trim();
+  const name = String(product.nome ?? '').trim();
+  const code = String(product.codigo ?? '').trim().toUpperCase();
+  const normalizedName = normalizeCatalogValue(name);
+  const normalizedCode = normalizeCatalogValue(code);
+
+  if (!tenantId || !representadaId) {
+    throw new Error('Selecione uma representada vinculada à empresa ativa.');
+  }
+  if (!name || !code) throw new Error('Informe o nome e o código do produto.');
+
+  const productId = await store.makeProductId(tenantId, representadaId, normalizedName);
+  const claimId = await store.makeCodeClaimId(tenantId, representadaId, normalizedCode);
+  const productToSave = { ...product, id: productId, codigo: code, nome: name };
+
+  return store.runTransaction(async (transaction) => {
+    const existingProduct = await transaction.getProduct(productId);
+    if (existingProduct) {
+      if (!sameCatalogIdentity(existingProduct, tenantId, representadaId, normalizedName)) {
+        throw new Error('Não foi possível confirmar a identidade do produto. Atualize o catálogo e tente novamente.');
+      }
+      return { product: existingProduct, created: false };
+    }
+
+    const existingClaim = await transaction.getCodeClaim(claimId);
+    if (existingClaim) {
+      const claimedProduct = await transaction.getProduct(existingClaim.productId);
+      if (sameCatalogIdentity(claimedProduct, tenantId, representadaId, normalizedName)) {
+        return { product: claimedProduct, created: false };
+      }
+      if (claimedProduct && normalizeCatalogValue(claimedProduct.codigo) === normalizedCode) {
+        throw new Error(`O código ${code} já está cadastrado para outro produto desta representada.`);
+      }
+      // The previous product was renamed or removed. Reassigning its stale code
+      // reservation is safe because the transaction reads both documents.
+    }
+
+    await transaction.createProduct(productToSave);
+    await transaction.setCodeClaim(claimId, {
+      id: claimId,
+      empresaRepresentacaoId: tenantId,
+      representadaId,
+      productId,
+      codigo: code,
+    });
+    return { product: productToSave, created: true };
+  });
+}

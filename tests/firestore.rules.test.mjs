@@ -15,6 +15,7 @@ import {
   getDocs,
   getDocsFromServer,
   query,
+  runTransaction,
   setDoc,
   updateDoc,
   where,
@@ -93,6 +94,7 @@ beforeEach(async () => {
     const db = context.firestore();
     await setDoc(doc(db, 'usuarios', 'admin-a'), profile('admin-a', 'admin-a@example.com', 'tenant-a', 'Administrador'));
     await setDoc(doc(db, 'usuarios', 'seller-a-uid'), profile('seller-a-uid', 'seller-a@example.com', 'tenant-a', 'Vendedor', { verTodasVendas: false }));
+    await setDoc(doc(db, 'usuarios', 'product-creator-uid'), profile('product-creator-uid', 'product-creator@example.com', 'tenant-a', 'Vendedor', { verProdutos: true, editarProdutos: true }));
     await setDoc(doc(db, 'usuarios', 'manager-a-uid'), profile('manager-a-uid', 'manager-a@example.com', 'tenant-a', 'Vendedor', { gerenciarUsuarios: true }));
     await setDoc(doc(db, 'usuarios', 'admin-b'), profile('admin-b', 'admin-b@example.com', 'tenant-b', 'Administrador'));
     await setDoc(doc(db, 'usuarios', 'rep-a-uid'), profile('rep-a-uid', 'rep-a@example.com', 'tenant-a', 'Representante'));
@@ -471,4 +473,65 @@ test('allows a verified invitee to create only the profile copied from their inv
     gmailAppPass: deleteField(),
   }));
   await assertFails(deleteDoc(doc(db, 'usuarios', invite.id)));
+});
+
+test('creates product and code reservation atomically within tenant permissions', async () => {
+  const editorDb = environment.authenticatedContext('product-creator-uid', {
+    email: 'product-creator@example.com', email_verified: true,
+  }).firestore();
+  const productId = `prod-${'a'.repeat(64)}`;
+  const claimId = `code-${'b'.repeat(64)}`;
+  const product = {
+    id: productId,
+    codigo: 'NOVO-001',
+    nome: 'Mesa Aurora',
+    precoVenda: 149.9,
+    unidade: 'Un',
+    ativo: true,
+    representadaId: 'rep-a',
+    empresaRepresentacaoId: 'tenant-a',
+  };
+  const claim = {
+    id: claimId,
+    empresaRepresentacaoId: 'tenant-a',
+    representadaId: 'rep-a',
+    productId,
+    codigo: 'NOVO-001',
+  };
+
+  await assertSucceeds(runTransaction(editorDb, async (transaction) => {
+    await transaction.get(doc(editorDb, 'produtos', productId));
+    await transaction.get(doc(editorDb, 'productCodeClaims', claimId));
+    transaction.set(doc(editorDb, 'produtos', productId), product);
+    transaction.set(doc(editorDb, 'productCodeClaims', claimId), claim);
+  }));
+  await assertSucceeds(getDoc(doc(editorDb, 'productCodeClaims', claimId)));
+
+  const otherTenantDb = environment.authenticatedContext('admin-b', {
+    email: 'admin-b@example.com', email_verified: true,
+  }).firestore();
+  await assertFails(getDoc(doc(otherTenantDb, 'productCodeClaims', claimId)));
+
+  const noEditDb = environment.authenticatedContext('seller-a-uid', {
+    email: 'seller-a@example.com', email_verified: true,
+  }).firestore();
+  const deniedId = `prod-${'c'.repeat(64)}`;
+  const deniedClaimId = `code-${'d'.repeat(64)}`;
+  await assertFails(runTransaction(noEditDb, async (transaction) => {
+    transaction.set(doc(noEditDb, 'produtos', deniedId), { ...product, id: deniedId, codigo: 'NOVO-002' });
+    transaction.set(doc(noEditDb, 'productCodeClaims', deniedClaimId), {
+      ...claim, id: deniedClaimId, productId: deniedId, codigo: 'NOVO-002',
+    });
+  }));
+
+  const wrongRepresentationId = `prod-${'e'.repeat(64)}`;
+  const wrongClaimId = `code-${'f'.repeat(64)}`;
+  await assertFails(runTransaction(editorDb, async (transaction) => {
+    transaction.set(doc(editorDb, 'produtos', wrongRepresentationId), {
+      ...product, id: wrongRepresentationId, codigo: 'NOVO-003', representadaId: 'rep-b',
+    });
+    transaction.set(doc(editorDb, 'productCodeClaims', wrongClaimId), {
+      ...claim, id: wrongClaimId, productId: wrongRepresentationId, codigo: 'NOVO-003', representadaId: 'rep-b',
+    });
+  }));
 });
