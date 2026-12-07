@@ -7,7 +7,7 @@ import CatalogViewerModal from './CatalogViewerModal';
 import { getPdfFromIndexedDB } from '../lib/pdfStorage';
 import { auth } from '../firebase';
 import type { OrderTextDraft } from '../orderTextDraft';
-import { buildOrderItemFromProduct, findEquivalentCatalogProduct, getCatalogSearchMatches, suggestCatalogProductCode } from '../productCatalogLogic.mjs';
+import { buildOrderItemFromProduct, findEquivalentCatalogProduct, getCatalogSearchMatches, matchesSearch, suggestCatalogProductCode } from '../productCatalogLogic.mjs';
 
 const normalizeSearchText = (value: string) =>
   value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
@@ -40,14 +40,9 @@ function SearchableSelect({
     }
   }, [isOpen, selectedOption]);
 
-  const filtered = options.filter(o => {
-    const s = normalizeSearchText(search);
-    const matchesLabel = normalizeSearchText(o.label).includes(s);
-    const matchesSublabel = o.sublabel ? normalizeSearchText(o.sublabel).includes(s) : false;
-    const matchesObs = o.obs ? normalizeSearchText(o.obs).includes(s) : false;
-    const matchesKeys = o.searchKeys ? o.searchKeys.some(k => normalizeSearchText(k).includes(s)) : false;
-    return matchesLabel || matchesSublabel || matchesObs || matchesKeys;
-  });
+  const filtered = options.filter(o =>
+    matchesSearch(search, [o.label, o.sublabel, o.obs, ...(o.searchKeys || [])])
+  );
 
   return (
     <div className="relative w-full">
@@ -597,21 +592,8 @@ export default function PedidosTab({
   };
 
   const handleCancelNewOrderProduct = () => {
-    if (newOrderProductDraft) {
-      setItemDescricao(newOrderProductDraft.nome);
-      setItemCodigo(newOrderProductDraft.codigo);
-      setItemCor(newOrderProductDraft.cor);
-      setItemVariacao(newOrderProductDraft.variacao);
-      if (newOrderProductDraft.preco.trim()) {
-        const price = Number(newOrderProductDraft.preco.replace(',', '.'));
-        if (Number.isFinite(price)) setItemPreco(price);
-      }
-      if (newOrderProductDraft.quantidade.trim()) {
-        const quantity = Number(newOrderProductDraft.quantidade);
-        if (Number.isInteger(quantity)) setItemQuantidade(quantity);
-      }
-    }
     setIsProductCreateOpen(false);
+    setNewOrderProductDraft(null);
     setOrderProductCreateError('');
   };
 

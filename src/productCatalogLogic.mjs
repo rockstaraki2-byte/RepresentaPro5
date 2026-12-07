@@ -12,18 +12,25 @@ export function normalizeDocumentValue(value) {
 }
 
 export function matchesSearch(query, textValues = [], documentValues = []) {
-  const normalizedQuery = normalizeCatalogValue(query);
-  if (!normalizedQuery) return true;
+  const queryTokens = normalizeCatalogValue(query)
+    .replace(/\b(cnpj|cpf)\b\s*:?\s*/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!queryTokens.length) return true;
 
-  if (textValues.some((value) => normalizeCatalogValue(value).includes(normalizedQuery))) {
-    return true;
-  }
+  const normalizedTextValues = textValues.map(normalizeCatalogValue);
+  const normalizedDocuments = documentValues.map(normalizeDocumentValue);
 
-  const documentQuery = normalizedQuery.replace(/\b(cnpj|cpf)\b\s*:?\s*/g, '').trim();
-  const queryDigits = normalizeDocumentValue(documentQuery);
-  const hasNonDocumentText = /[^\d\s.\/-]/.test(documentQuery);
-  return !hasNonDocumentText && queryDigits.length > 0
-    && documentValues.some((value) => normalizeDocumentValue(value).includes(queryDigits));
+  // Every search term may match a different field, so users can combine a name,
+  // location, state, or part of a document in one query.
+  return queryTokens.every((token) => {
+    if (normalizedTextValues.some((value) => value.includes(token))) return true;
+
+    const tokenDigits = normalizeDocumentValue(token);
+    const isDocumentToken = /^[\d.\/-]+$/.test(token);
+    return isDocumentToken && tokenDigits.length > 0
+      && normalizedDocuments.some((value) => value.includes(tokenDigits));
+  });
 }
 
 function inCatalogScope(product, tenantId, representadaId) {

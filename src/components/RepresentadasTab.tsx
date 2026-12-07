@@ -588,7 +588,14 @@ export default function RepresentadasTab({
           </div>
         ) : representadasFiltradas.length === 0 ? (
           <div className="p-8 text-center bg-white border border-slate-200 rounded-xl text-xs text-slate-500">
-            Nenhuma representada encontrada para essa pesquisa.
+            Nenhuma representada encontrada para “{searchQuery}”.{' '}
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="font-bold text-emerald-700 underline"
+            >
+              Limpar pesquisa
+            </button>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

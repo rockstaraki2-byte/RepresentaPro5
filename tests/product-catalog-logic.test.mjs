@@ -20,11 +20,15 @@ test('search normalizes accents, document punctuation, and city or state text', 
   assert.equal(matchesSearch('CNPJ: 13.050-001', [], ['13.050-001']), true);
   assert.equal(matchesSearch('Ação 123', [], ['13.050-001']), false);
   assert.equal(matchesSearch('campinas', ['Campinas', 'SP']), true);
+  assert.equal(matchesSearch('campinas sp', ['Campinas', 'SP']), true);
+  assert.equal(matchesSearch('João CNPJ: 13.050-001', ['João Silva', 'Ubá', 'MG'], ['13.050-001']), true);
+  assert.equal(matchesSearch('João RJ', ['João Silva', 'Ubá', 'MG'], ['13.050-001']), false);
   assert.equal(matchesSearch('curitiba', ['Campinas', 'SP']), false);
 });
 
 test('catalog search and equivalent-item reuse stay within tenant and represented company', () => {
   assert.equal(getCatalogSearchMatches(products, 'camisa calor', 'tenant-a', 'rep-a')[0].id, 'p-1');
+  assert.equal(getCatalogSearchMatches(products, 'acao NOVO-001', 'tenant-a', 'rep-a')[0].id, 'p-1');
   assert.deepEqual(getCatalogSearchMatches(products, 'camiseta', 'tenant-a', 'rep-a'), []);
   assert.equal(findEquivalentCatalogProduct(products, 'ACAO TERMICA', 'tenant-a', 'rep-a').id, 'p-1');
   assert.equal(findEquivalentCatalogProduct(products, 'Camiseta Azul', 'tenant-a', 'rep-a'), undefined);
