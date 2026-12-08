@@ -8,6 +8,7 @@ import { getPdfFromIndexedDB } from '../lib/pdfStorage';
 import { auth } from '../firebase';
 import type { OrderTextDraft } from '../orderTextDraft';
 import { buildOrderItemFromProduct, findEquivalentCatalogProduct, getCatalogSearchMatches, matchesSearch, suggestCatalogProductCode } from '../productCatalogLogic.mjs';
+import { buildOrderFreightFields, calculateOrderFreightValue, calculateOrderTotal, formatOrderFreightCopyText, getOrderFreightInputValue, getOrderFreightModeLabel, type OrderFreightOption } from '../orderFreightLogic';
 
 const normalizeSearchText = (value: string) =>
   value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
@@ -200,7 +201,7 @@ export default function PedidosTab({
   // Billing & Freight form states
   const [tipoFaturamento, setTipoFaturamento] = useState<string>('Nf 100%');
   const [percentualNfPauta, setPercentualNfPauta] = useState<number | ''>('');
-  const [opcaoFrete, setOpcaoFrete] = useState<'percentual' | 'fixo' | 'manual' | 'nenhum'>('nenhum');
+  const [opcaoFrete, setOpcaoFrete] = useState<OrderFreightOption>('nenhum');
   const [tipoFrete, setTipoFrete] = useState<'FOB' | 'CIF' | 'Sem Frete'>('FOB');
   const [percentualFrete, setPercentualFrete] = useState<number | ''>('');
   const [valorFreteInput, setValorFreteInput] = useState<number | ''>('');
@@ -743,7 +744,7 @@ export default function PedidosTab({
     setOpcaoFrete(p.opcaoFrete || 'nenhum');
     setTipoFrete(p.tipoFrete || 'FOB');
     setPercentualFrete(p.percentualFrete !== undefined ? p.percentualFrete : '');
-    setValorFreteInput(p.valorFrete !== undefined ? p.valorFrete : '');
+    setValorFreteInput(getOrderFreightInputValue(p));
     setFreteSomarNoTotal(p.freteSomarNoTotal !== undefined ? p.freteSomarNoTotal : true);
     setValidationError(null);
     setIsFormOpen(true);
@@ -794,12 +795,7 @@ export default function PedidosTab({
   };
 
   const getOrderFreightText = (p: Pedido) => {
-    if (p.opcaoFrete && p.opcaoFrete !== 'nenhum') {
-      const val = p.valorFrete ? formatarMoeda(p.valorFrete) : 'R$ 0,00';
-      const mod = p.tipoFrete || 'FOB';
-      return `${mod} (${val})`;
-    }
-    return 'Sem Frete / Retirada';
+    return formatOrderFreightCopyText(p, formatarMoeda);
   };
 
   const handleOpenEmailModal = (p: Pedido) => {
@@ -858,10 +854,7 @@ export default function PedidosTab({
 
     let freteValText = 'R$ 0,00';
     if (p.opcaoFrete && p.opcaoFrete !== 'nenhum' && p.valorFrete) {
-      freteValText = formatarMoeda(p.valorFrete);
-      if (p.tipoFrete) {
-        freteValText += ` (${p.tipoFrete})`;
-      }
+      freteValText = `${formatarMoeda(p.valorFrete)} (${getOrderFreightModeLabel(p)})`;
     } else if (p.tipoFrete === 'Sem Frete') {
       freteValText = 'Sem Frete / Retirada';
     }
@@ -996,16 +989,9 @@ ${empresaNome}`;
 
     const subtotal = itens.reduce((sum, item) => sum + item.totalItem, 0);
     
-    // Calculate Freight
-    let vFrete = 0;
-    if (opcaoFrete === 'percentual') {
-      const pFrete = typeof percentualFrete === 'number' ? percentualFrete : parseFloat(String(percentualFrete)) || 0;
-      vFrete = (subtotal * pFrete) / 100;
-    } else if (opcaoFrete === 'fixo' || opcaoFrete === 'manual') {
-      vFrete = typeof valorFreteInput === 'number' ? valorFreteInput : parseFloat(String(valorFreteInput)) || 0;
-    }
-
-    const totalFinal = (freteSomarNoTotal && opcaoFrete !== 'nenhum') ? subtotal + vFrete : subtotal;
+    const vFrete = calculateOrderFreightValue(opcaoFrete, subtotal, percentualFrete, valorFreteInput);
+    const totalFinal = calculateOrderTotal(subtotal, vFrete, freteSomarNoTotal, opcaoFrete);
+    const freightFields = buildOrderFreightFields(opcaoFrete, vFrete);
 
     // For non-admins, ensure the commission is exactly the default of the represented company
     let percComissao = parseFloat(String(comissaoPercentual));
@@ -1036,9 +1022,8 @@ ${empresaNome}`;
       percentualNfPauta: (tipoFaturamento === 'Nf pauta' || tipoFaturamento === 'Nf Pauta')
         ? (typeof percentualNfPauta === 'number' ? percentualNfPauta : parseFloat(String(percentualNfPauta)) || undefined)
         : undefined,
-      opcaoFrete,
+      ...freightFields,
       tipoFrete,
-      valorFrete: vFrete,
       percentualFrete: typeof percentualFrete === 'number' ? percentualFrete : parseFloat(String(percentualFrete)) || undefined,
       freteSomarNoTotal,
       valorTotal: totalFinal,
@@ -1131,14 +1116,7 @@ ${empresaNome}`;
   }, [itens]);
 
   const valorFreteCalculadoForm = useMemo(() => {
-    if (opcaoFrete === 'percentual') {
-      const perc = typeof percentualFrete === 'number' ? percentualFrete : parseFloat(String(percentualFrete)) || 0;
-      return (subtotalProdutosForm * perc) / 100;
-    }
-    if (opcaoFrete === 'fixo' || opcaoFrete === 'manual') {
-      return typeof valorFreteInput === 'number' ? valorFreteInput : parseFloat(String(valorFreteInput)) || 0;
-    }
-    return 0;
+    return calculateOrderFreightValue(opcaoFrete, subtotalProdutosForm, percentualFrete, valorFreteInput);
   }, [subtotalProdutosForm, opcaoFrete, percentualFrete, valorFreteInput]);
 
   const totalCalculadoForm = useMemo(() => {
@@ -1565,6 +1543,7 @@ ${empresaNome}`;
                             <option value="percentual">% do valor do pedido</option>
                             <option value="fixo">Frete Fixo da Fábrica (R$)</option>
                             <option value="manual">Digitar um valor de frete (R$)</option>
+                            <option value="por_m3">Por m³ (valor manual nesta versão)</option>
                           </select>
                         </div>
 
@@ -1626,6 +1605,25 @@ ${empresaNome}`;
                               }}
                               className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-emerald-600 text-slate-800 font-mono font-bold"
                             />
+                          </div>
+                        )}
+
+                        {opcaoFrete === 'por_m3' && (
+                          <div className="space-y-1">
+                            <label className="block text-[10px] font-mono uppercase text-slate-500">Valor total manual do frete (R$)</label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              placeholder="Digite o valor final do frete"
+                              value={valorFreteInput}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setValorFreteInput(val === '' ? '' : parseFloat(val) || 0);
+                              }}
+                              className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-emerald-600 text-slate-800 font-mono font-bold"
+                            />
+                            <p className="text-[10px] text-slate-500">Informe o valor final. Tarifa por m³ e volume ainda não são preenchidos nem calculados.</p>
                           </div>
                         )}
                       </div>
@@ -1980,7 +1978,7 @@ ${empresaNome}`;
                       </div>
                       {opcaoFrete !== 'nenhum' && valorFreteCalculadoForm > 0 && (
                         <div className="flex justify-between text-slate-500">
-                          <span>Frete ({tipoFrete}{freteSomarNoTotal ? ' - Somado' : ' - À parte'}):</span>
+                          <span>Frete ({getOrderFreightModeLabel({ opcaoFrete, tipoFrete })}{freteSomarNoTotal ? ' - Somado' : ' - À parte'}):</span>
                           <span className="text-slate-800 font-bold">{formatarMoeda(valorFreteCalculadoForm)}</span>
                         </div>
                       )}
@@ -2269,7 +2267,7 @@ ${empresaNome}`;
                       </span>
                       {p.opcaoFrete && p.opcaoFrete !== 'nenhum' && (
                         <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold border bg-slate-50 text-slate-700 border-slate-200">
-                          🚚 {p.tipoFrete || 'FOB'}
+                          🚚 {getOrderFreightModeLabel(p)}
                         </span>
                       )}
                       
@@ -2352,7 +2350,7 @@ ${empresaNome}`;
                         <div className="flex justify-between font-mono text-[10px]">
                           <span className="text-slate-400 uppercase tracking-wider flex items-center gap-1">
                             <Truck className="w-3 h-3 text-emerald-600 shrink-0" />
-                            <span>Frete ({p.tipoFrete || 'FOB'}):</span>
+                            <span>Frete ({getOrderFreightModeLabel(p)}):</span>
                           </span>
                           <span className="text-slate-700 font-bold">{formatarMoeda(p.valorFrete || 0)}</span>
                         </div>
@@ -2707,9 +2705,7 @@ ${empresaNome}`;
                       <p className="text-slate-500">Faturamento: <strong className="text-slate-800">📄 {formatarTipoFaturamento(printPedido.tipoFaturamento || cli?.tipoFaturamento, printPedido.percentualNfPauta)}</strong></p>
                       <p className="text-slate-500">
                         Frete: <strong className="text-slate-800">
-                          {printPedido.opcaoFrete && printPedido.opcaoFrete !== 'nenhum' 
-                            ? `${printPedido.tipoFrete || 'FOB'} (${printPedido.valorFrete ? formatarMoeda(printPedido.valorFrete) : 'R$ 0,00'})`
-                            : 'Sem Frete'}
+                          {formatOrderFreightCopyText(printPedido, formatarMoeda, 'Sem Frete')}
                         </strong>
                       </p>
                       <p className="text-slate-500 mt-0.5">Status: <span className="font-bold text-emerald-700">{printPedido.status.toUpperCase()}</span></p>
@@ -2855,7 +2851,7 @@ ${empresaNome}`;
                       </div>
                       {Boolean(printPedido.valorFrete && printPedido.valorFrete > 0) && (
                         <div className="flex justify-between text-slate-300 border-b border-dashed border-slate-700 pb-1.5">
-                          <span>FRETE ({printPedido.tipoFrete || 'FOB'}):</span>
+                          <span>FRETE ({getOrderFreightModeLabel(printPedido)}):</span>
                           <span className="font-bold text-emerald-400">{formatarMoeda(printPedido.valorFrete || 0)}</span>
                         </div>
                       )}

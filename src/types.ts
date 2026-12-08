@@ -89,9 +89,12 @@ export interface Pedido {
   valorSubtotal?: number; // Soma do valor total dos produtos
   tipoFaturamento?: 'Nf 100%' | 'Nf 50%' | 'Nf 0%' | 'Nf pauta' | 'Nota Fiscal' | 'Notinha' | string; // Faturamento com ou sem Nota Fiscal
   percentualNfPauta?: number; // % Mínima de venda por nota quando faturamento é Nf pauta
-  opcaoFrete?: 'percentual' | 'fixo' | 'manual' | 'nenhum'; // Método de cálculo
+  opcaoFrete?: 'percentual' | 'fixo' | 'manual' | 'por_m3' | 'nenhum'; // Método de cálculo
   tipoFrete?: 'FOB' | 'CIF' | 'Sem Frete'; // Modalidade de frete (Destinatário vs Emitente)
-  valorFrete?: number; // Valor calculado em R$
+  valorFrete?: number; // Valor aplicado ao pedido em R$
+  valorFreteManual?: number; // Valor informado manualmente para a opção por m³ nesta versão
+  freteTarifaPorM3?: number; // Campo reservado para tarifa R$/m³ futura; não preenchido nesta versão
+  freteVolumeM3?: number; // Campo reservado para volume futuro; não preenchido nesta versão
   percentualFrete?: number; // % caso opção seja percentual
   freteSomarNoTotal?: boolean; // Se o valor do frete é somado ao total final do pedido
   valorTotal: number;
