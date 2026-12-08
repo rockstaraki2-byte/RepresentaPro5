@@ -26,6 +26,8 @@ export function getUserPermissions(user?: Usuario): Required<UserPermissions> {
   }
 
   const p = user?.permissoes || {};
+  const canViewProducts = p.verProdutos !== undefined ? p.verProdutos : true;
+  const canEditProducts = p.editarProdutos !== undefined ? p.editarProdutos : (isRep ? true : false);
 
   return {
     verDashboard: p.verDashboard !== undefined ? p.verDashboard : true,
@@ -36,8 +38,8 @@ export function getUserPermissions(user?: Usuario): Required<UserPermissions> {
     verLeads: p.verLeads !== undefined ? p.verLeads : true,
     editarLeads: p.editarLeads !== undefined ? p.editarLeads : true,
     verTodosLeads: p.verTodosLeads !== undefined ? p.verTodosLeads : isRep,
-    verProdutos: p.verProdutos !== undefined ? p.verProdutos : true,
-    editarProdutos: p.editarProdutos !== undefined ? p.editarProdutos : (isRep ? true : false),
+    verProdutos: canViewProducts,
+    editarProdutos: canViewProducts && canEditProducts,
     verRepresentadas: p.verRepresentadas !== undefined ? p.verRepresentadas : true,
     verFinanceiro: p.verFinanceiro !== undefined ? p.verFinanceiro : (p.verComissoes ?? false),
     criarPedidos: p.criarPedidos !== undefined ? p.criarPedidos : true,

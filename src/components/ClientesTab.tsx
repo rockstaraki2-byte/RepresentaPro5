@@ -20,6 +20,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { matchesSearch } from '../productCatalogLogic.mjs';
 
 interface ClientesTabProps {
   clientes: Cliente[];
@@ -43,7 +44,6 @@ export default function ClientesTab({
   const userPermissions = getUserPermissions(currentUser);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [isFiltersExpanded, setIsFiltersExpanded] = useState(false);
   const [isFormExpanded, setIsFormExpanded] = useState(false);
   const [isSearchingCnpj, setIsSearchingCnpj] = useState(false);
   const [selectedClientHistory, setSelectedClientHistory] = useState<Cliente | null>(null);
@@ -196,17 +196,14 @@ export default function ClientesTab({
     }
   };
 
-  // Filter clients based on search query
-  const clientesFiltrados = clientes.filter(c => {
-    const query = searchQuery.toLowerCase();
-    return (
-      c.nomeFantasia.toLowerCase().includes(query) ||
-      c.razaoSocial.toLowerCase().includes(query) ||
-      c.cnpj.includes(query) ||
-      c.cidade.toLowerCase().includes(query) ||
-      c.uf.toLowerCase().includes(query)
-    );
-  });
+  // App passes a tenant-scoped list; this search only narrows that active-company list.
+  const clientesFiltrados = clientes.filter((cliente) =>
+    matchesSearch(
+      searchQuery,
+      [cliente.nomeFantasia, cliente.razaoSocial, cliente.cidade, cliente.uf],
+      [cliente.cnpj],
+    )
+  );
 
   return (
     <div className="space-y-6">
@@ -492,61 +489,40 @@ export default function ClientesTab({
         )}
       </AnimatePresence>
 
-      {/* Busca e Lista de Clientes */}
-      <div className="space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h4 className="font-serif font-bold text-base text-slate-700">Sua Carteira de Clientes ({clientesFiltrados.length})</h4>
-          
-          <div className="flex items-center gap-2">
-            {/* Toggle de Filtros */}
-            <button
-              onClick={() => setIsFiltersExpanded(!isFiltersExpanded)}
-              className={`bg-white border text-slate-700 px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs ${
-                isFiltersExpanded ? 'border-emerald-500 text-emerald-700 bg-emerald-50/20' : 'border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>Filtros e Busca</span>
-              {isFiltersExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-            </button>
+      {/* Busca rápida da carteira, sempre visível e adaptável a celular */}
+      <div className="space-y-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <h4 className="font-serif font-bold text-base text-slate-700">
+            Sua Carteira de Clientes ({clientesFiltrados.length})
+          </h4>
+          <div className="relative w-full sm:max-w-xl sm:flex-1">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+            <input
+              type="text"
+              placeholder="Nome, razão social, CNPJ/CPF, cidade ou UF..."
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              aria-label="Pesquisar clientes por nome, documento, cidade ou UF"
+              className="w-full min-h-11 bg-white border border-slate-200 rounded-xl pl-10 pr-11 py-2.5 text-sm focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 text-slate-800"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Limpar pesquisa de clientes"
+                title="Limpar pesquisa"
+                className="absolute right-2 top-1/2 -translate-y-1/2 min-h-8 min-w-8 inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
-
-        {/* Filtros Colapsáveis */}
-        <AnimatePresence>
-          {isFiltersExpanded && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              exit={{ opacity: 0, height: 0 }}
-              transition={{ duration: 0.2 }}
-              className="overflow-hidden"
-            >
-              <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs">
-                {/* Caixa de Busca */}
-                <div>
-                  <label className="block text-[10px] font-extrabold text-slate-400 uppercase tracking-wider mb-1">Pesquisar por Cliente, CNPJ ou UF</label>
-                  <div className="relative w-full">
-                    <span className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-slate-400">
-                      <Search className="w-3.5 h-3.5" />
-                    </span>
-                    <input
-                      type="text"
-                      placeholder="Buscar cliente, CNPJ ou UF..."
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg pl-9 pr-4 py-1.5 text-xs focus:outline-none focus:border-emerald-600 focus:bg-white text-slate-800 font-bold"
-                    />
-                  </div>
-                </div>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
         {clientesFiltrados.length === 0 ? (
-          <div className="p-8 text-center bg-white border border-slate-200 rounded-xl text-xs text-slate-400 italic">
-            Nenhum cliente correspondente encontrado. Adicione novos acima ou ajuste sua busca!
+          <div className="p-8 text-center bg-white border border-slate-200 rounded-xl text-xs text-slate-500">
+            {searchQuery.trim()
+              ? <>Nenhum cliente encontrado para “{searchQuery}”. <button type="button" onClick={() => setSearchQuery('')} className="font-bold text-emerald-700 underline">Limpar pesquisa</button></>
+              : 'Nenhum cliente cadastrado nesta empresa.'}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

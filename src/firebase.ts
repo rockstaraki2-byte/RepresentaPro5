@@ -12,6 +12,7 @@ import {
   persistentLocalCache,
   persistentMultipleTabManager,
   query,
+  runTransaction,
   setDoc,
   clearIndexedDbPersistence,
   terminate,
@@ -35,6 +36,11 @@ import type {
   CommissionRule,
 } from './types';
 import { prepareLeadForCreate } from './leadFirestorePayload';
+import {
+  createProductWithClaims as createProductWithClaimsLogic,
+  updateProductWithClaims as updateProductWithClaimsLogic,
+} from './productCatalogLogic.mjs';
+import type { ProductClaimStore, ProductClaimTransaction, ProductCodeClaim } from './productCatalogLogic.mjs';
 import { app, auth, isSystemAdminAccount } from './firebase-app';
 
 export { app, auth, SYSTEM_ADMIN_EMAIL, isSystemAdminAccount } from './firebase-app';
@@ -430,10 +436,57 @@ export async function getProdutos(scope: TenantScope, forceServer = false): Prom
 }
 
 export async function saveProduto(prod: Produto): Promise<void> {
+  await updateProdutoWithClaims(prod);
+}
+
+async function createProductClaimStore(): Promise<ProductClaimStore> {
+  const hashIdentity = async (kind: string, tenantId: string, representadaId: string, value: string) => {
+    const bytes = new TextEncoder().encode(JSON.stringify([kind, tenantId, representadaId, value]));
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  };
+
+  return {
+    makeProductId: async (tenantId, representadaId, normalizedName) =>
+      `prod-${await hashIdentity('product', tenantId, representadaId, normalizedName)}`,
+    makeCodeClaimId: async (tenantId, representadaId, normalizedCode) =>
+      `code-${await hashIdentity('code', tenantId, representadaId, normalizedCode)}`,
+    runTransaction: <T>(work: (transaction: ProductClaimTransaction) => Promise<T>) =>
+      runTransaction(db, (transaction) => work({
+        getProduct: async (id) => {
+          const snapshot = await transaction.get(doc(db, 'produtos', id));
+          return snapshot.exists() ? snapshot.data() as Produto : null;
+        },
+        getCodeClaim: async (id) => {
+          const snapshot = await transaction.get(doc(db, 'productCodeClaims', id));
+          return snapshot.exists() ? snapshot.data() as ProductCodeClaim : null;
+        },
+        createProduct: (product) => {
+          transaction.set(doc(db, 'produtos', product.id), removeUndefinedFields(product));
+        },
+        updateProduct: (product) => {
+          transaction.set(doc(db, 'produtos', product.id), removeUndefinedFields(product));
+        },
+        setCodeClaim: (id, claim) => {
+          transaction.set(doc(db, 'productCodeClaims', id), claim);
+        },
+      })),
+  };
+}
+
+export async function createProdutoWithClaims(prod: Omit<Produto, 'id'>): Promise<{ product: Produto; created: boolean }> {
   try {
-    await setDoc(doc(db, 'produtos', prod.id), removeUndefinedFields(prod));
+    return await createProductWithClaimsLogic(prod, await createProductClaimStore());
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'produtos');
+  }
+}
+
+export async function updateProdutoWithClaims(prod: Produto): Promise<{ product: Produto; updated: boolean }> {
+  try {
+    return await updateProductWithClaimsLogic(prod, await createProductClaimStore());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'produtos');
   }
 }
 

@@ -1,12 +1,13 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Pedido, Cliente, Representada, OrderItem, PedidoStatus, Produto } from '../types';
-import { formatarMoeda, formatarData, calcularParcelas, formatarTipoFaturamento, formatUserNameClean } from '../utils';
+import { formatarMoeda, formatarData, calcularParcelas, formatarTipoFaturamento, formatUserNameClean, getUserPermissions } from '../utils';
 import { Plus, Trash2, Edit3, Eye, FileText, Check, Percent, AlertCircle, ShoppingCart, Mail, Send, Printer, Loader2, Download, MessageCircle, ChevronDown, SlidersHorizontal, ChevronUp, Sparkles, Calendar, Truck } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import CatalogViewerModal from './CatalogViewerModal';
 import { getPdfFromIndexedDB } from '../lib/pdfStorage';
 import { auth } from '../firebase';
 import type { OrderTextDraft } from '../orderTextDraft';
+import { buildOrderItemFromProduct, findEquivalentCatalogProduct, getCatalogSearchMatches, matchesSearch, suggestCatalogProductCode } from '../productCatalogLogic.mjs';
 
 const normalizeSearchText = (value: string) =>
   value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
@@ -17,6 +18,7 @@ interface SearchableSelectProps {
   onChange: (id: string) => void;
   placeholder: string;
   disabled?: boolean;
+  renderSearchAction?: (query: string, filteredCount: number, closeSearch: (preserveQuery?: boolean) => void) => React.ReactNode;
 }
 
 function SearchableSelect({
@@ -24,27 +26,34 @@ function SearchableSelect({
   value,
   onChange,
   placeholder,
-  disabled = false
+  disabled = false,
+  renderSearchAction,
 }: SearchableSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const preserveQueryOnClose = useRef(false);
   
   const selectedOption = options.find(o => o.id === value);
+  const selectedLabel = selectedOption?.label;
   
   useEffect(() => {
     if (!isOpen) {
-      setSearch(selectedOption ? selectedOption.label : '');
+      if (preserveQueryOnClose.current) {
+        preserveQueryOnClose.current = false;
+        return;
+      }
+      setSearch(selectedLabel || '');
     }
-  }, [isOpen, selectedOption]);
+  }, [isOpen, selectedLabel]);
 
-  const filtered = options.filter(o => {
-    const s = normalizeSearchText(search);
-    const matchesLabel = normalizeSearchText(o.label).includes(s);
-    const matchesSublabel = o.sublabel ? normalizeSearchText(o.sublabel).includes(s) : false;
-    const matchesObs = o.obs ? normalizeSearchText(o.obs).includes(s) : false;
-    const matchesKeys = o.searchKeys ? o.searchKeys.some(k => normalizeSearchText(k).includes(s)) : false;
-    return matchesLabel || matchesSublabel || matchesObs || matchesKeys;
-  });
+  const closeSearch = (preserveQuery = false) => {
+    preserveQueryOnClose.current = preserveQuery;
+    setIsOpen(false);
+  };
+
+  const filtered = options.filter(o =>
+    matchesSearch(search, [o.label, o.sublabel, o.obs, ...(o.searchKeys || [])])
+  );
 
   return (
     <div className="relative w-full">
@@ -94,11 +103,21 @@ function SearchableSelect({
                 </li>
               ))
             )}
+            {renderSearchAction?.(search, filtered.length, closeSearch)}
           </ul>
         </>
       )}
     </div>
   );
+}
+
+interface NewOrderProductDraft {
+  nome: string;
+  codigo: string;
+  cor: string;
+  variacao: string;
+  preco: string;
+  quantidade: string;
 }
 
 interface PedidosTabProps {
@@ -113,6 +132,7 @@ interface PedidosTabProps {
   onDelete: (id: string) => void;
   empresaRepresentacao?: any;
   currentUser?: any;
+  onCreateProductForOrder?: (product: Omit<Produto, 'id' | 'empresaRepresentacaoId'>) => Promise<{ product: Produto; created: boolean }>;
 }
 
 export default function PedidosTab({
@@ -127,8 +147,10 @@ export default function PedidosTab({
   onDelete,
   empresaRepresentacao,
   currentUser,
+  onCreateProductForOrder,
 }: PedidosTabProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
+  const userPermissions = getUserPermissions(currentUser);
   const [activeCatalogViewer, setActiveCatalogViewer] = useState<{ url: string; title: string; filename?: string } | null>(null);
   const [isOrderTextDraftOpen, setIsOrderTextDraftOpen] = useState(false);
   const [orderText, setOrderText] = useState('');
@@ -193,6 +215,10 @@ export default function PedidosTab({
   const [itemQuantidade, setItemQuantidade] = useState<number | ''>('');
   const [itemPreco, setItemPreco] = useState<number>(0);
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [isProductCreateOpen, setIsProductCreateOpen] = useState(false);
+  const [isCreatingOrderProduct, setIsCreatingOrderProduct] = useState(false);
+  const [orderProductCreateError, setOrderProductCreateError] = useState('');
+  const [newOrderProductDraft, setNewOrderProductDraft] = useState<NewOrderProductDraft | null>(null);
 
   // Recommendations logic based on client + represented purchase history
   const recomendacoes = useMemo(() => {
@@ -554,6 +580,106 @@ export default function PedidosTab({
     setItemQuantidade('');
     setItemPreco(0);
     setEditingItemId(null);
+  };
+
+  const handleOpenNewOrderProduct = (term: string) => {
+    if (!onCreateProductForOrder || !userPermissions.editarProdutos || !representadaId) return;
+    const description = term.trim();
+    if (!description) return;
+
+    const selectedRepresentada = representadas.find((item) => item.id === representadaId);
+    const tenantId = selectedRepresentada?.empresaRepresentacaoId || empresaRepresentacao?.id || '';
+    const suggestedCode = suggestCatalogProductCode(catalogProducts, tenantId, representadaId);
+    setNewOrderProductDraft({
+      nome: description,
+      codigo: suggestedCode,
+      cor: itemCor,
+      variacao: itemVariacao,
+      preco: itemPreco > 0 ? String(itemPreco) : '',
+      quantidade: itemQuantidade === '' ? '' : String(itemQuantidade),
+    });
+    setOrderProductCreateError('');
+    setIsProductCreateOpen(true);
+  };
+
+  const handleCancelNewOrderProduct = () => {
+    setIsProductCreateOpen(false);
+    setNewOrderProductDraft(null);
+    setOrderProductCreateError('');
+  };
+
+  const handleCreateNewOrderProduct = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (isCreatingOrderProduct || !newOrderProductDraft || !onCreateProductForOrder) return;
+
+    const description = newOrderProductDraft.nome.trim();
+    const priceText = newOrderProductDraft.preco.trim().replace(',', '.');
+    const price = Number(priceText);
+    const quantity = Number(newOrderProductDraft.quantidade);
+    if (!description) {
+      setOrderProductCreateError('Informe a descrição do produto.');
+      return;
+    }
+    if (!priceText || !Number.isFinite(price) || price < 0) {
+      setOrderProductCreateError('Informe um preço unitário válido.');
+      return;
+    }
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      setOrderProductCreateError('Informe uma quantidade inteira maior que zero.');
+      return;
+    }
+    if (!representadaId) {
+      setOrderProductCreateError('Selecione uma representada antes de cadastrar o produto.');
+      return;
+    }
+
+    setIsCreatingOrderProduct(true);
+    setOrderProductCreateError('');
+    try {
+      const result = await onCreateProductForOrder({
+        codigo: newOrderProductDraft.codigo.trim().toUpperCase(),
+        nome: description,
+        representadaId,
+        precoVenda: price,
+        unidade: 'Un',
+        descricao: '',
+        ativo: true,
+        cor: newOrderProductDraft.cor.trim() || undefined,
+        variacao: newOrderProductDraft.variacao.trim() || undefined,
+      });
+      const itemId = editingItemId || `item-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const orderItem = buildOrderItemFromProduct(result.product, {
+        descricao: result.product.nome,
+        cor: newOrderProductDraft.cor,
+        variacao: newOrderProductDraft.variacao,
+        quantidade: quantity,
+        preco: price,
+      }, itemId);
+
+      setItens((current) => {
+        if (editingItemId && current.some((item) => item.id === editingItemId)) {
+          return current.map((item) => item.id === editingItemId ? orderItem : item);
+        }
+        return [...current, orderItem];
+      });
+      setSelectedProdutoId('');
+      setItemCodigo('');
+      setItemDescricao('');
+      setItemCor('');
+      setItemVariacao('');
+      setItemQuantidade('');
+      setItemPreco(0);
+      setEditingItemId(null);
+      setIsProductCreateOpen(false);
+      setNewOrderProductDraft(null);
+      setOrderProductCreateError('');
+    } catch (error) {
+      setOrderProductCreateError(error instanceof Error
+        ? error.message
+        : 'Não foi possível cadastrar o produto. Seus dados foram mantidos; tente novamente.');
+    } finally {
+      setIsCreatingOrderProduct(false);
+    }
   };
 
   const handleEditItemInit = (item: OrderItem) => {
@@ -1027,7 +1153,13 @@ ${empresaNome}`;
     if (isNaN(perc)) perc = 0;
     return subtotalProdutosForm * (perc / 100);
   }, [subtotalProdutosForm, comissaoPercentual]);
-  const produtosFiltradosRepresentada = produtos ? produtos.filter(p => p.representadaId === representadaId && p.ativo) : [];
+  const selectedRepForItem = representadas.find((item) => item.id === representadaId);
+  const productTenantId = selectedRepForItem?.empresaRepresentacaoId || empresaRepresentacao?.id || '';
+  const catalogProducts = (produtos || []).filter((product) =>
+    product.representadaId === representadaId
+      && (!selectedRepForItem?.empresaRepresentacaoId || product.empresaRepresentacaoId === selectedRepForItem.empresaRepresentacaoId)
+  );
+  const produtosFiltradosRepresentada = catalogProducts.filter((product) => product.ativo);
 
   return (
     <div className="space-y-6">
@@ -1631,7 +1763,7 @@ ${empresaNome}`;
                             value={selectedProdutoId}
                             onChange={(id) => {
                               setSelectedProdutoId(id);
-                              const prod = produtos.find(p => p.id === id);
+                              const prod = catalogProducts.find(p => p.id === id);
                               if (prod) {
                                 setItemCodigo(prod.codigo || '');
                                 setItemDescricao(prod.nome);
@@ -1642,6 +1774,69 @@ ${empresaNome}`;
                             }}
                             placeholder={representadaId ? "Buscar por código, nome ou apelido..." : "Selecione representada primeiro"}
                             disabled={!representadaId}
+                            renderSearchAction={(query, filteredCount, closeSearch) => {
+                              const term = query.trim();
+                              if (!term || !representadaId) return null;
+
+                              const equivalent = findEquivalentCatalogProduct(
+                                catalogProducts,
+                                term,
+                                productTenantId,
+                                representadaId,
+                              );
+                              if (equivalent) {
+                                if (equivalent.ativo === false) {
+                                  return (
+                                    <li className="p-3 text-[11px] text-amber-800 bg-amber-50">
+                                      “{equivalent.nome}” já existe, mas está inativo. Ative-o no catálogo para reutilizá-lo.
+                                    </li>
+                                  );
+                                }
+                                return (
+                                  <li className="p-2 border-t border-slate-100">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedProdutoId(equivalent.id);
+                                        setItemCodigo(equivalent.codigo || '');
+                                        setItemDescricao(equivalent.nome);
+                                        setItemPreco(equivalent.precoVenda);
+                                        setItemCor(equivalent.cor || '');
+                                        setItemVariacao(equivalent.variacao || '');
+                                        closeSearch();
+                                      }}
+                                      className="w-full min-h-10 rounded-lg bg-emerald-50 px-3 py-2 text-left text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                                    >
+                                      Reutilizar {equivalent.nome} e adicionar ao pedido
+                                    </button>
+                                  </li>
+                                );
+                              }
+
+                              if (!userPermissions.editarProdutos || !onCreateProductForOrder) return null;
+                              const matchingCount = getCatalogSearchMatches(
+                                catalogProducts,
+                                term,
+                                productTenantId,
+                                representadaId,
+                              ).length;
+                              return (
+                                <li className="p-2 border-t border-slate-100">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      closeSearch(true);
+                                      handleOpenNewOrderProduct(term);
+                                    }}
+                                    className="w-full min-h-10 rounded-lg bg-emerald-600 px-3 py-2 text-left text-xs font-bold text-white hover:bg-emerald-700"
+                                  >
+                                    {matchingCount > 0 || filteredCount > 0
+                                      ? `Não encontrou o item? Cadastrar “${term}” e adicionar ao pedido`
+                                      : `Cadastrar “${term}” e adicionar ao pedido`}
+                                  </button>
+                                </li>
+                              );
+                            }}
                           />
                         </div>
 
@@ -2863,6 +3058,152 @@ ${empresaNome}`;
             </div>
           );
         })()}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {isProductCreateOpen && newOrderProductDraft && (
+          <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-3 sm:p-5">
+            <motion.div
+              initial={{ opacity: 0, y: 12, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 12, scale: 0.98 }}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="new-order-product-title"
+              className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl bg-white shadow-2xl"
+            >
+              <form onSubmit={handleCreateNewOrderProduct}>
+                <div className="flex items-start justify-between gap-3 border-b border-slate-100 p-4 sm:p-5">
+                  <div>
+                    <h3 id="new-order-product-title" className="text-base font-bold text-slate-900">
+                      Cadastrar produto e adicionar ao pedido
+                    </h3>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Produto será salvo em {selectedRepForItem?.nomeFantasia || 'representada selecionada'}.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCancelNewOrderProduct}
+                    disabled={isCreatingOrderProduct}
+                    aria-label="Cancelar cadastro de produto"
+                    className="min-h-9 min-w-9 rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-50"
+                  >
+                    <span aria-hidden="true">×</span>
+                  </button>
+                </div>
+
+                <div className="space-y-3 p-4 sm:p-5">
+                  <div className="space-y-1">
+                    <label className="block text-[10px] font-mono uppercase text-slate-500">Descrição do produto</label>
+                    <input
+                      type="text"
+                      autoFocus
+                      required
+                      maxLength={200}
+                      value={newOrderProductDraft.nome}
+                      onChange={(event) => setNewOrderProductDraft((draft) => draft ? { ...draft, nome: event.target.value } : draft)}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-[10px] font-mono uppercase text-slate-500">Código sugerido pelo sistema</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={100}
+                      value={newOrderProductDraft.codigo}
+                      onChange={(event) => setNewOrderProductDraft((draft) => draft ? { ...draft, codigo: event.target.value.toUpperCase() } : draft)}
+                      aria-label="Código sugerido"
+                      className="w-full rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm font-mono font-bold text-emerald-900"
+                    />
+                    <p className="text-[10px] text-slate-500">Confira o código sugerido ou ajuste-o antes de confirmar.</p>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <label className="block text-[10px] font-mono uppercase text-slate-500">Cor</label>
+                      <input
+                        type="text"
+                        maxLength={100}
+                        value={newOrderProductDraft.cor}
+                        onChange={(event) => setNewOrderProductDraft((draft) => draft ? { ...draft, cor: event.target.value } : draft)}
+                        placeholder="Opcional"
+                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 focus:border-emerald-600 focus:outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[10px] font-mono uppercase text-slate-500">Variação / tamanho</label>
+                      <input
+                        type="text"
+                        maxLength={100}
+                        value={newOrderProductDraft.variacao}
+                        onChange={(event) => setNewOrderProductDraft((draft) => draft ? { ...draft, variacao: event.target.value } : draft)}
+                        placeholder="Opcional"
+                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 focus:border-emerald-600 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <label className="block text-[10px] font-mono uppercase text-slate-500">Quantidade</label>
+                      <input
+                        type="number"
+                        required
+                        min="1"
+                        step="1"
+                        inputMode="numeric"
+                        value={newOrderProductDraft.quantidade}
+                        onChange={(event) => setNewOrderProductDraft((draft) => draft ? { ...draft, quantidade: event.target.value } : draft)}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 focus:border-emerald-600 focus:outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[10px] font-mono uppercase text-slate-500">Preço unitário</label>
+                      <input
+                        type="number"
+                        required
+                        min="0"
+                        step="0.01"
+                        inputMode="decimal"
+                        value={newOrderProductDraft.preco}
+                        onChange={(event) => setNewOrderProductDraft((draft) => draft ? { ...draft, preco: event.target.value } : draft)}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 focus:border-emerald-600 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {orderProductCreateError && (
+                    <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                      {orderProductCreateError}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-col-reverse gap-2 border-t border-slate-100 bg-slate-50 p-4 sm:flex-row sm:justify-end sm:p-5">
+                  <button
+                    type="button"
+                    onClick={handleCancelNewOrderProduct}
+                    disabled={isCreatingOrderProduct}
+                    className="min-h-10 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isCreatingOrderProduct || !userPermissions.editarProdutos}
+                    className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-60"
+                  >
+                    {isCreatingOrderProduct && <Loader2 className="h-4 w-4 animate-spin" />}
+                    Confirmar {newOrderProductDraft.codigo} e adicionar
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
       </AnimatePresence>
 
       {/* Modal Visualizador do Catálogo PDF da Fábrica */}

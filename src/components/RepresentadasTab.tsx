@@ -25,6 +25,7 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import CatalogViewerModal from './CatalogViewerModal';
 import { savePdfToIndexedDB, getPdfFromIndexedDB } from '../lib/pdfStorage';
+import { matchesSearch } from '../productCatalogLogic.mjs';
 
 interface RepresentadasTabProps {
   representadas: Representada[];
@@ -46,6 +47,7 @@ export default function RepresentadasTab({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isFormExpanded, setIsFormExpanded] = useState(false);
   const [isSearchingCnpj, setIsSearchingCnpj] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
   const [activeCatalogViewer, setActiveCatalogViewer] = useState<{ url: string; title: string; filename?: string } | null>(null);
   
   const [form, setForm] = useState<Partial<Representada>>({
@@ -79,6 +81,10 @@ export default function RepresentadasTab({
     setEditingId(null);
     setValidationError(null);
   };
+
+  const representadasFiltradas = representadas.filter((rep) =>
+    matchesSearch(searchQuery, [rep.nomeFantasia, rep.razaoSocial], [rep.cnpj])
+  );
 
   const handleCatalogFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -547,17 +553,53 @@ export default function RepresentadasTab({
         )}
       </AnimatePresence>
 
-      {/* Grid de Representadas */}
+      {/* Busca e lista de Representadas */}
       <div className="space-y-3">
-        <h4 className="font-serif font-bold text-base text-slate-700">Parceiras Representadas ({representadas.length})</h4>
-        
+        <div className="relative w-full max-w-2xl">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            aria-label="Pesquisar representadas por nome ou CNPJ"
+            placeholder="Buscar por nome, razão social ou CNPJ..."
+            className="w-full min-h-11 bg-white border border-slate-200 rounded-xl pl-10 pr-11 py-2.5 text-sm focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 text-slate-800"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Limpar pesquisa de representadas"
+              title="Limpar pesquisa"
+              className="absolute right-2 top-1/2 -translate-y-1/2 min-h-8 min-w-8 inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        <h4 className="font-serif font-bold text-base text-slate-700">
+          Parceiras Representadas ({representadasFiltradas.length})
+        </h4>
+
         {representadas.length === 0 ? (
           <div className="p-8 text-center bg-white border border-slate-200 rounded-xl text-xs text-slate-400 italic">
             Nenhuma representada cadastrada no sistema. Cadastre uma acima para começar!
           </div>
+        ) : representadasFiltradas.length === 0 ? (
+          <div className="p-8 text-center bg-white border border-slate-200 rounded-xl text-xs text-slate-500">
+            Nenhuma representada encontrada para “{searchQuery}”.{' '}
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="font-bold text-emerald-700 underline"
+            >
+              Limpar pesquisa
+            </button>
+          </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {representadas.map(rep => {
+            {representadasFiltradas.map(rep => {
               // Calculate specific represented metrics
               const repPedidos = pedidos.filter(p => p.representadaId === rep.id && p.status !== 'Cancelado');
               const totalVendas = repPedidos.reduce((sum, p) => sum + p.valorTotal, 0);
