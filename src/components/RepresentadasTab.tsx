@@ -48,8 +48,8 @@ export default function RepresentadasTab({
   const [isFormExpanded, setIsFormExpanded] = useState(false);
   const [isSearchingCnpj, setIsSearchingCnpj] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [isSavingRepresentada, setIsSavingRepresentada] = useState(false);
   const [activeCatalogViewer, setActiveCatalogViewer] = useState<{ url: string; title: string; filename?: string } | null>(null);
+  const [isSavingRepresentada, setIsSavingRepresentada] = useState(false);
   
   const [form, setForm] = useState<Partial<Representada>>({
     nomeFantasia: '',
