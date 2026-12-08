@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useState, useEffect } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useRef } from 'react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import {
   LayoutDashboard,
@@ -18,6 +18,7 @@ import {
   X as CloseIcon,
 } from 'lucide-react';
 import { formatarMoeda, getUserPermissions } from './utils';
+import { findCatalogCodeConflict, findEquivalentCatalogProduct, normalizeCatalogValue } from './productCatalogLogic.mjs';
 import { motion, AnimatePresence } from 'motion/react';
 import { Representada, Cliente, Lead, Pedido, MetaVendas, Produto, Usuario, EmpresaRepresentacao, CommissionRule } from './types';
 import { auth, isSystemAdminAccount } from './firebase-app';
@@ -80,6 +81,7 @@ export default function App() {
   const [activeEmpresaId, setActiveEmpresaId] = useState<string>(() => isDemoMode ? DEMO_EMPRESA_ID : '');
   const [usuarios, setUsuarios] = useState<Usuario[]>(() => isDemoMode ? DEMO_USUARIOS : []);
   const [currentUser, setCurrentUser] = useState<Usuario | null>(() => isDemoMode ? DEMO_USUARIOS[0] : null);
+  const pendingProductCreates = useRef(new Map<string, Promise<{ product: Produto; created: boolean }>>());
   const currentUserId = currentUser?.id || '';
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(isDemoMode);
   const [authReady, setAuthReady] = useState<boolean>(isDemoMode);
@@ -670,16 +672,150 @@ export default function App() {
 
   // Produtos
   const handleAddProduto = async (prod: Produto) => {
+    if (!currentUser || !getUserPermissions(currentUser).editarProdutos) {
+      throw new Error('Seu usuário precisa ter permissão para visualizar e cadastrar produtos.');
+    }
     const targetEmpId = systemAdmin && activeEmpresaId === 'all' ? (empresas[0]?.id || '') : (currentUser?.empresaRepresentacaoId || activeEmpresaId);
-    const withEmp = { ...prod, empresaRepresentacaoId: targetEmpId };
-    setProdutos([...produtos, withEmp]);
-    if (!isDemoMode) await (await loadFirebaseServices()).saveProduto(withEmp);
+    const withEmp = {
+      ...prod,
+      codigo: prod.codigo.trim().toUpperCase(),
+      nome: prod.nome.trim(),
+      empresaRepresentacaoId: targetEmpId,
+    };
+    const representadaId = withEmp.representadaId || '';
+    const scopedProducts = produtos.filter((product) =>
+      product.empresaRepresentacaoId === targetEmpId
+      && (product.representadaId || '') === representadaId
+    );
+    const equivalent = findEquivalentCatalogProduct(scopedProducts, withEmp.nome, targetEmpId, representadaId);
+    if (equivalent) throw new Error(`O produto “${equivalent.nome}” já existe neste catálogo.`);
+    const codeConflict = findCatalogCodeConflict(scopedProducts, withEmp.codigo, targetEmpId, representadaId);
+    if (codeConflict) throw new Error(`O código ${withEmp.codigo} já está cadastrado para “${codeConflict.nome}”.`);
+
+    if (isDemoMode) {
+      setProdutos((current) => [...current, withEmp]);
+      return;
+    }
+
+    const { id: _draftId, ...productDraft } = withEmp;
+    const result = await (await loadFirebaseServices()).createProdutoWithClaims(productDraft);
+    if (!result.created) throw new Error(`O produto “${result.product.nome}” já está cadastrado neste catálogo.`);
+    setProdutos((current) => current.some((product) => product.id === result.product.id)
+      ? current
+      : [...current, result.product]);
+  };
+  const handleCreateProductForOrder = async (
+    draft: Omit<Produto, 'id' | 'empresaRepresentacaoId'>
+  ): Promise<{ product: Produto; created: boolean }> => {
+    if (!currentUser || !getUserPermissions(currentUser).editarProdutos) {
+      throw new Error('Seu usuário não tem permissão para cadastrar produtos.');
+    }
+
+    const representadaId = draft.representadaId || '';
+    const representada = representadas.find((item) => item.id === representadaId);
+    if (!representada) throw new Error('A representada selecionada não está disponível nesta empresa.');
+
+    const tenantId = representada.empresaRepresentacaoId
+      || (!systemAdmin && activeEmpresaId !== 'all' ? activeEmpresaId : '');
+    if (!tenantId) throw new Error('Não foi possível identificar a empresa da representada.');
+    if (!systemAdmin && tenantId !== currentUser.empresaRepresentacaoId) {
+      throw new Error('A representada não pertence à empresa do usuário.');
+    }
+    if (activeEmpresaId !== 'all' && tenantId !== activeEmpresaId) {
+      throw new Error('A representada não pertence à empresa ativa.');
+    }
+
+    const scopedProducts = produtos.filter((product) =>
+      product.empresaRepresentacaoId === tenantId && product.representadaId === representadaId
+    );
+    const equivalent = findEquivalentCatalogProduct(scopedProducts, draft.nome, tenantId, representadaId);
+    if (equivalent) {
+      if (equivalent.ativo === false) {
+        throw new Error('Este produto já existe, mas está inativo. Ative-o no catálogo antes de reutilizá-lo.');
+      }
+      return { product: equivalent, created: false };
+    }
+
+    const codeConflict = findCatalogCodeConflict(scopedProducts, draft.codigo, tenantId, representadaId);
+    if (codeConflict) {
+      throw new Error(`O código ${draft.codigo} já está cadastrado para outro produto desta representada.`);
+    }
+
+    const nameKey = `name:${tenantId}:${representadaId}:${normalizeCatalogValue(draft.nome)}`;
+    const codeKey = `code:${tenantId}:${representadaId}:${normalizeCatalogValue(draft.codigo)}`;
+    const pendingName = pendingProductCreates.current.get(nameKey);
+    if (pendingName) return pendingName;
+    const pendingCode = pendingProductCreates.current.get(codeKey);
+    if (pendingCode) {
+      const pendingResult = await pendingCode;
+      if (normalizeCatalogValue(pendingResult.product.nome) === normalizeCatalogValue(draft.nome)) {
+        return pendingResult;
+      }
+      throw new Error(`O código ${draft.codigo} já está sendo usado por outro produto.`);
+    }
+
+    const productToCreate = {
+      ...draft,
+      id: `prod-pending-${Date.now()}`,
+      empresaRepresentacaoId: tenantId,
+      representadaId,
+      nome: draft.nome.trim(),
+      codigo: draft.codigo.trim().toUpperCase(),
+      ativo: true,
+    };
+    const createPromise = (async () => {
+      let result: { product: Produto; created: boolean };
+      if (isDemoMode) {
+        result = { product: productToCreate, created: true };
+      } else {
+        result = await (await loadFirebaseServices()).createProdutoWithClaims(productToCreate);
+      }
+      if (result.product.ativo === false) {
+        throw new Error('O produto encontrado está inativo e não pode ser adicionado ao pedido.');
+      }
+      setProdutos((current) => current.some((product) => product.id === result.product.id)
+        ? current
+        : [...current, result.product]);
+      return result;
+    })();
+
+    pendingProductCreates.current.set(nameKey, createPromise);
+    pendingProductCreates.current.set(codeKey, createPromise);
+    try {
+      return await createPromise;
+    } finally {
+      if (pendingProductCreates.current.get(nameKey) === createPromise) pendingProductCreates.current.delete(nameKey);
+      if (pendingProductCreates.current.get(codeKey) === createPromise) pendingProductCreates.current.delete(codeKey);
+    }
   };
   const handleEditProduto = async (prod: Produto) => {
+    if (!currentUser || !getUserPermissions(currentUser).editarProdutos) {
+      throw new Error('Seu usuário precisa ter permissão para visualizar e editar produtos.');
+    }
     const existing = produtos.find(p => p.id === prod.id);
-    const updated = { ...existing, ...prod, empresaRepresentacaoId: existing?.empresaRepresentacaoId || (systemAdmin && activeEmpresaId === 'all' ? (empresas[0]?.id || '') : (currentUser?.empresaRepresentacaoId || activeEmpresaId)) };
-    setProdutos(produtos.map(p => p.id === prod.id ? updated : p));
-    if (!isDemoMode) await (await loadFirebaseServices()).saveProduto(updated);
+    if (!existing) throw new Error('O produto não foi encontrado no catálogo atual. Atualize a lista e tente novamente.');
+    const updated = {
+      ...existing,
+      ...prod,
+      codigo: prod.codigo.trim().toUpperCase(),
+      nome: prod.nome.trim(),
+      empresaRepresentacaoId: existing.empresaRepresentacaoId || (systemAdmin && activeEmpresaId === 'all' ? (empresas[0]?.id || '') : (currentUser?.empresaRepresentacaoId || activeEmpresaId)),
+    };
+    const representadaId = updated.representadaId || '';
+    const scopedProducts = produtos.filter((product) =>
+      product.id !== updated.id
+      && product.empresaRepresentacaoId === updated.empresaRepresentacaoId
+      && (product.representadaId || '') === representadaId
+    );
+    const equivalent = findEquivalentCatalogProduct(scopedProducts, updated.nome, updated.empresaRepresentacaoId || '', representadaId);
+    if (equivalent) throw new Error(`O produto “${equivalent.nome}” já existe neste catálogo.`);
+    const codeConflict = findCatalogCodeConflict(scopedProducts, updated.codigo, updated.empresaRepresentacaoId || '', representadaId);
+    if (codeConflict) throw new Error(`O código ${updated.codigo} já está cadastrado para “${codeConflict.nome}”.`);
+
+    const saved = isDemoMode
+      ? { product: updated }
+      : await (await loadFirebaseServices()).updateProdutoWithClaims(updated);
+    setProdutos((current) => current.map((product) => product.id === updated.id ? saved.product : product));
   };
   const handleDeleteProduto = async (id: string) => {
     setProdutos(produtos.filter(p => p.id !== id));
@@ -1322,6 +1458,7 @@ export default function App() {
                     onDelete={handleDeletePedido}
                     empresaRepresentacao={activeEmpresa}
                     currentUser={currentUser}
+                    onCreateProductForOrder={handleCreateProductForOrder}
                   />
                 )}
 
