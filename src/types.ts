@@ -8,6 +8,8 @@ export interface Representada {
   email: string;
   segmento: string;
   contato: string;
+  /** Whether this represented company's email appears in printed order copies. Missing means enabled for legacy records. */
+  exibirEmailNaCopiaPedido?: boolean;
   logoUrl?: string; // Base64 data-URI or standard image URL
   catalogoUrl?: string; // Base64 PDF data-URI or PDF link
   catalogoNome?: string; // Filename of PDF catalog
