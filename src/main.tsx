@@ -1,16 +1,31 @@
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
-import App from './App.tsx';
 import './index.css';
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+const root = createRoot(document.getElementById('root')!);
+const isRaiPoCMode = import.meta.env.DEV
+  && new URLSearchParams(window.location.search).get('rai-poc') === '1';
+
+if (isRaiPoCMode) {
+  void import('./rai/RaiPoCHarness').then(({ default: RaiPoCHarness }) => {
+    root.render(
+      <StrictMode>
+        <RaiPoCHarness />
+      </StrictMode>,
+    );
+  });
+} else {
+  void import('./App').then(({ default: App }) => {
+    root.render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+  });
+}
 
 // Register Service Worker for PWA support
-if ('serviceWorker' in navigator) {
+if (!isRaiPoCMode && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js')
       .then((reg) => {
