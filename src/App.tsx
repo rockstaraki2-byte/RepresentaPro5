@@ -497,8 +497,15 @@ export default function App() {
   const handleAddRepresentada = async (rep: Representada) => {
     const targetEmpId = systemAdmin && activeEmpresaId === 'all' ? (empresas[0]?.id || '') : (currentUser?.empresaRepresentacaoId || activeEmpresaId);
     const withEmp = { ...rep, empresaRepresentacaoId: targetEmpId };
-    setRepresentadas([...representadas, withEmp]);
-    if (!isDemoMode) await (await loadFirebaseServices()).saveRepresentada(withEmp);
+    setRepresentadas((current) => [...current, withEmp]);
+    if (isDemoMode) return;
+
+    try {
+      await (await loadFirebaseServices()).saveRepresentada(withEmp);
+    } catch (error) {
+      setRepresentadas((current) => current.filter((item) => item.id !== withEmp.id));
+      throw error;
+    }
   };
   const handleEditRepresentada = async (rep: Representada) => {
     const existing = representadas.find(r => r.id === rep.id);

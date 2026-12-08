@@ -41,6 +41,20 @@ const client = (id, company) => ({
   empresaRepresentacaoId: company,
 });
 
+const representedCompany = (id, company, patch = {}) => ({
+  id,
+  empresaRepresentacaoId: company,
+  nomeFantasia: `Representada ${id}`,
+  razaoSocial: `Razão Social ${id}`,
+  cnpj: '12345678000199',
+  comissaoPadrao: 5,
+  telefone: '',
+  email: '',
+  segmento: 'Geral',
+  contato: '',
+  ...patch,
+});
+
 const order = (id, company, owner) => ({
   id,
   numeroPedido: id,
@@ -139,6 +153,38 @@ test('requires a tenant filter and prevents cross-tenant reads', async () => {
   assert.equal(ownResults.size, 1);
   await assertFails(getDocs(collection(db, 'clientes')));
   await assertFails(getDoc(doc(db, 'clientes', 'client-b')));
+});
+
+test('lets representatives create represented companies only in their tenant', async () => {
+  const representativeDb = environment.authenticatedContext('rep-a-uid', {
+    email: 'rep-a@example.com',
+    email_verified: true,
+  }).firestore();
+  const created = representedCompany('rep-created-a', 'tenant-a');
+
+  await assertSucceeds(setDoc(doc(representativeDb, 'representadas', created.id), created));
+  await assertFails(setDoc(
+    doc(representativeDb, 'representadas', 'rep-created-b'),
+    representedCompany('rep-created-b', 'tenant-b'),
+  ));
+
+  const existing = representedCompany('rep-existing-a', 'tenant-a');
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), 'representadas', existing.id), existing);
+  });
+  await assertFails(updateDoc(doc(representativeDb, 'representadas', existing.id), {
+    nomeFantasia: 'Alteração não autorizada',
+  }));
+  await assertFails(deleteDoc(doc(representativeDb, 'representadas', existing.id)));
+
+  const adminDb = environment.authenticatedContext('admin-a', {
+    email: 'admin-a@example.com',
+    email_verified: true,
+  }).firestore();
+  await assertSucceeds(updateDoc(doc(adminDb, 'representadas', existing.id), {
+    nomeFantasia: 'Alteração pelo administrador',
+  }));
+  await assertSucceeds(deleteDoc(doc(adminDb, 'representadas', existing.id)));
 });
 
 test('enforces tenant scope and edit permissions for writes', async () => {
