@@ -7,6 +7,7 @@ import {
   getCatalogSearchMatches,
   matchesSearch,
   suggestCatalogProductCode,
+  updateProductWithClaims,
 } from '../src/productCatalogLogic.mjs';
 
 const products = [
@@ -81,6 +82,7 @@ function createFakeStore() {
         getProduct: async (id) => pendingProducts.get(id) ?? storedProducts.get(id) ?? null,
         getCodeClaim: async (id) => pendingClaims.get(id) ?? storedClaims.get(id) ?? null,
         createProduct: (product) => { pendingProducts.set(product.id, product); },
+        updateProduct: (product) => { pendingProducts.set(product.id, product); },
         setCodeClaim: (id, claim) => { pendingClaims.set(id, claim); },
       };
 
@@ -110,7 +112,7 @@ test('retries and simultaneous clicks converge on one product and one code claim
   assert.equal(results[0].product.id, results[1].product.id);
 });
 
-test('concurrent different products cannot claim the same code', async () => {
+test('concurrent quick and conventional registrations cannot claim the same code', async () => {
   const store = createFakeStore();
   const results = await Promise.allSettled([
     createProductWithClaims({ codigo: 'NOVO-001', nome: 'Mesa', representadaId: 'rep-a', empresaRepresentacaoId: 'tenant-a', precoVenda: 20, unidade: 'Un', ativo: true }, store),
@@ -120,4 +122,69 @@ test('concurrent different products cannot claim the same code', async () => {
   assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
   assert.match(results.find((result) => result.status === 'rejected').reason.message, /código .* cadastrado/i);
   assert.equal(store.storedProducts.size, 1);
+});
+
+test('editing a product code reserves it and rejects a code owned by another product', async () => {
+  const store = createFakeStore();
+  const existingProduct = {
+    id: 'legacy-product-a',
+    codigo: 'LEGACY-001',
+    nome: 'Mesa Aurora',
+    representadaId: 'rep-a',
+    empresaRepresentacaoId: 'tenant-a',
+    precoVenda: 99,
+    unidade: 'Un',
+    ativo: true,
+  };
+  store.storedProducts.set(existingProduct.id, existingProduct);
+
+  const updated = await updateProductWithClaims({ ...existingProduct, codigo: 'NOVO-001' }, store);
+  assert.equal(updated.product.codigo, 'NOVO-001');
+  assert.equal(store.storedClaims.get('code-tenant-a-rep-a-novo-001').productId, existingProduct.id);
+
+  const otherProduct = { ...existingProduct, id: 'legacy-product-b', nome: 'Cadeira', codigo: 'CONFLICT-001' };
+  store.storedProducts.set(otherProduct.id, otherProduct);
+  store.storedClaims.set('code-tenant-a-rep-a-conflict-001', {
+    id: 'code-tenant-a-rep-a-conflict-001',
+    empresaRepresentacaoId: 'tenant-a',
+    representadaId: 'rep-a',
+    productId: otherProduct.id,
+    codigo: otherProduct.codigo,
+  });
+
+  await assert.rejects(
+    updateProductWithClaims({ ...existingProduct, codigo: 'CONFLICT-001' }, store),
+    /código CONFLICT-001 já está cadastrado/i,
+  );
+});
+
+test('catalog name collisions created through separate flows converge or reject', async () => {
+  const store = createFakeStore();
+  const first = { codigo: 'MESA-001', nome: 'Mesa Única', representadaId: 'rep-a', empresaRepresentacaoId: 'tenant-a', precoVenda: 99, unidade: 'Un', ativo: true };
+  const conflicting = { ...first, codigo: 'MESA-002' };
+  const results = await Promise.allSettled([
+    createProductWithClaims(first, store),
+    createProductWithClaims(conflicting, store),
+  ]);
+
+  assert.equal(store.storedProducts.size, 1);
+  assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
+  assert.match(results.find((result) => result.status === 'rejected').reason.message, /já existe neste catálogo com outro código/i);
+});
+
+test('conventional catalog creation supports products without a represented company', async () => {
+  const store = createFakeStore();
+  const result = await createProductWithClaims({
+    codigo: 'GENERICO-001',
+    nome: 'Produto genérico',
+    empresaRepresentacaoId: 'tenant-a',
+    precoVenda: 10,
+    unidade: 'Un',
+    ativo: true,
+  }, store);
+
+  assert.equal(result.created, true);
+  assert.equal(result.product.representadaId, undefined);
+  assert.equal(store.storedProducts.size, 1);
+  assert.equal(store.storedClaims.size, 1);
 });

@@ -665,10 +665,37 @@ export default function App() {
 
   // Produtos
   const handleAddProduto = async (prod: Produto) => {
+    if (!currentUser || !getUserPermissions(currentUser).editarProdutos) {
+      throw new Error('Seu usuário precisa ter permissão para visualizar e cadastrar produtos.');
+    }
     const targetEmpId = systemAdmin && activeEmpresaId === 'all' ? (empresas[0]?.id || '') : (currentUser?.empresaRepresentacaoId || activeEmpresaId);
-    const withEmp = { ...prod, empresaRepresentacaoId: targetEmpId };
-    setProdutos([...produtos, withEmp]);
-    if (!isDemoMode) await (await loadFirebaseServices()).saveProduto(withEmp);
+    const withEmp = {
+      ...prod,
+      codigo: prod.codigo.trim().toUpperCase(),
+      nome: prod.nome.trim(),
+      empresaRepresentacaoId: targetEmpId,
+    };
+    const representadaId = withEmp.representadaId || '';
+    const scopedProducts = produtos.filter((product) =>
+      product.empresaRepresentacaoId === targetEmpId
+      && (product.representadaId || '') === representadaId
+    );
+    const equivalent = findEquivalentCatalogProduct(scopedProducts, withEmp.nome, targetEmpId, representadaId);
+    if (equivalent) throw new Error(`O produto “${equivalent.nome}” já existe neste catálogo.`);
+    const codeConflict = findCatalogCodeConflict(scopedProducts, withEmp.codigo, targetEmpId, representadaId);
+    if (codeConflict) throw new Error(`O código ${withEmp.codigo} já está cadastrado para “${codeConflict.nome}”.`);
+
+    if (isDemoMode) {
+      setProdutos((current) => [...current, withEmp]);
+      return;
+    }
+
+    const { id: _draftId, ...productDraft } = withEmp;
+    const result = await (await loadFirebaseServices()).createProdutoWithClaims(productDraft);
+    if (!result.created) throw new Error(`O produto “${result.product.nome}” já está cadastrado neste catálogo.`);
+    setProdutos((current) => current.some((product) => product.id === result.product.id)
+      ? current
+      : [...current, result.product]);
   };
   const handleCreateProductForOrder = async (
     draft: Omit<Produto, 'id' | 'empresaRepresentacaoId'>
@@ -755,10 +782,33 @@ export default function App() {
     }
   };
   const handleEditProduto = async (prod: Produto) => {
+    if (!currentUser || !getUserPermissions(currentUser).editarProdutos) {
+      throw new Error('Seu usuário precisa ter permissão para visualizar e editar produtos.');
+    }
     const existing = produtos.find(p => p.id === prod.id);
-    const updated = { ...existing, ...prod, empresaRepresentacaoId: existing?.empresaRepresentacaoId || (systemAdmin && activeEmpresaId === 'all' ? (empresas[0]?.id || '') : (currentUser?.empresaRepresentacaoId || activeEmpresaId)) };
-    setProdutos(produtos.map(p => p.id === prod.id ? updated : p));
-    if (!isDemoMode) await (await loadFirebaseServices()).saveProduto(updated);
+    if (!existing) throw new Error('O produto não foi encontrado no catálogo atual. Atualize a lista e tente novamente.');
+    const updated = {
+      ...existing,
+      ...prod,
+      codigo: prod.codigo.trim().toUpperCase(),
+      nome: prod.nome.trim(),
+      empresaRepresentacaoId: existing.empresaRepresentacaoId || (systemAdmin && activeEmpresaId === 'all' ? (empresas[0]?.id || '') : (currentUser?.empresaRepresentacaoId || activeEmpresaId)),
+    };
+    const representadaId = updated.representadaId || '';
+    const scopedProducts = produtos.filter((product) =>
+      product.id !== updated.id
+      && product.empresaRepresentacaoId === updated.empresaRepresentacaoId
+      && (product.representadaId || '') === representadaId
+    );
+    const equivalent = findEquivalentCatalogProduct(scopedProducts, updated.nome, updated.empresaRepresentacaoId || '', representadaId);
+    if (equivalent) throw new Error(`O produto “${equivalent.nome}” já existe neste catálogo.`);
+    const codeConflict = findCatalogCodeConflict(scopedProducts, updated.codigo, updated.empresaRepresentacaoId || '', representadaId);
+    if (codeConflict) throw new Error(`O código ${updated.codigo} já está cadastrado para “${codeConflict.nome}”.`);
+
+    const saved = isDemoMode
+      ? { product: updated }
+      : await (await loadFirebaseServices()).updateProdutoWithClaims(updated);
+    setProdutos((current) => current.map((product) => product.id === updated.id ? saved.product : product));
   };
   const handleDeleteProduto = async (id: string) => {
     setProdutos(produtos.filter(p => p.id !== id));

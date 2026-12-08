@@ -76,8 +76,8 @@ const createProductPhotoDataUrl = (file: File): Promise<string> => new Promise((
 interface ProdutosTabProps {
   produtos: Produto[];
   representadas: Representada[];
-  onAdd: (prod: Produto) => void;
-  onEdit: (prod: Produto) => void;
+  onAdd: (prod: Produto) => void | Promise<void>;
+  onEdit: (prod: Produto) => void | Promise<void>;
   onDelete: (id: string) => void;
   currentUser?: any;
 }
@@ -108,6 +108,7 @@ export default function ProdutosTab({
   });
   const [apelidosText, setApelidosText] = useState('');
   const [isProcessingPhoto, setIsProcessingPhoto] = useState(false);
+  const [isSavingProduct, setIsSavingProduct] = useState(false);
 
   const [validationError, setValidationError] = useState<string | null>(null);
 
@@ -134,10 +135,10 @@ export default function ProdutosTab({
     setIsFormExpanded(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (isProcessingPhoto) return;
+    if (isProcessingPhoto || isSavingProduct) return;
 
     if (!form.codigo?.trim() || !form.nome?.trim()) {
       setValidationError('Por favor, preencha os campos obrigatórios (Código e Nome do Produto).');
@@ -159,14 +160,22 @@ export default function ProdutosTab({
       fotoUrl: form.fotoUrl || undefined,
     };
 
-    if (editingId) {
-      onEdit(finalForm);
-    } else {
-      onAdd(finalForm);
-    }
+    setIsSavingProduct(true);
+    setValidationError(null);
+    try {
+      if (editingId) {
+        await onEdit(finalForm);
+      } else {
+        await onAdd(finalForm);
+      }
 
-    resetForm();
-    setIsFormExpanded(false);
+      resetForm();
+      setIsFormExpanded(false);
+    } catch (error) {
+      setValidationError(error instanceof Error ? error.message : 'Não foi possível salvar o produto. Seus dados foram mantidos; tente novamente.');
+    } finally {
+      setIsSavingProduct(false);
+    }
   };
 
   const handlePhotoSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -232,13 +241,15 @@ export default function ProdutosTab({
             <p className="text-[11px] text-slate-400">Cadastre e gerencie os itens e preços para todas as suas representadas.</p>
           </div>
         </div>
-        <button
-          onClick={() => { resetForm(); setIsFormExpanded(true); }}
-          className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-sm shadow-emerald-100"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Novo Produto</span>
-        </button>
+        {userPermissions.editarProdutos && (
+          <button
+            onClick={() => { resetForm(); setIsFormExpanded(true); }}
+            className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-sm shadow-emerald-100"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Novo Produto</span>
+          </button>
+        )}
       </div>
 
       <AnimatePresence>
@@ -458,7 +469,8 @@ export default function ProdutosTab({
                 <button 
                   type="button"
                   onClick={() => { resetForm(); setIsFormExpanded(false); }}
-                  className="px-4 py-2 border border-slate-200 text-slate-600 rounded-lg text-xs font-medium hover:bg-slate-50 cursor-pointer"
+                  disabled={isSavingProduct}
+                  className="px-4 py-2 border border-slate-200 text-slate-600 rounded-lg text-xs font-medium hover:bg-slate-50 cursor-pointer disabled:cursor-wait disabled:opacity-60"
                 >
                   Cancelar
                 </button>
@@ -468,10 +480,10 @@ export default function ProdutosTab({
                     const formElem = document.getElementById('prod-form-elem') as HTMLFormElement;
                     if (formElem) formElem.requestSubmit();
                   }}
-                  disabled={isProcessingPhoto}
+                  disabled={isProcessingPhoto || isSavingProduct}
                   className="bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white px-5 py-2 rounded-lg text-xs font-bold transition-all shadow-sm cursor-pointer disabled:cursor-wait"
                 >
-                  {editingId ? 'Salvar Alterações' : 'Cadastrar Produto'}
+                  {isSavingProduct ? 'Salvando…' : editingId ? 'Salvar Alterações' : 'Cadastrar Produto'}
                 </button>
               </div>
             </motion.div>
@@ -615,7 +627,7 @@ export default function ProdutosTab({
                       </div>
                     </div>
 
-                    <div className="flex gap-1">
+                    {userPermissions.editarProdutos && <div className="flex gap-1">
                       <button 
                         onClick={() => handleEditClick(prod)}
                         className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
@@ -630,7 +642,7 @@ export default function ProdutosTab({
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
-                    </div>
+                    </div>}
                   </div>
                 </div>
               );

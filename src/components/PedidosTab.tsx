@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Pedido, Cliente, Representada, OrderItem, PedidoStatus, Produto } from '../types';
 import { formatarMoeda, formatarData, calcularParcelas, formatarTipoFaturamento, formatUserNameClean, getUserPermissions } from '../utils';
 import { Plus, Trash2, Edit3, Eye, FileText, Check, Percent, AlertCircle, ShoppingCart, Mail, Send, Printer, Loader2, Download, MessageCircle, ChevronDown, SlidersHorizontal, ChevronUp, Sparkles, Calendar, Truck } from 'lucide-react';
@@ -18,7 +18,7 @@ interface SearchableSelectProps {
   onChange: (id: string) => void;
   placeholder: string;
   disabled?: boolean;
-  renderSearchAction?: (query: string, filteredCount: number, closeSearch: () => void) => React.ReactNode;
+  renderSearchAction?: (query: string, filteredCount: number, closeSearch: (preserveQuery?: boolean) => void) => React.ReactNode;
 }
 
 function SearchableSelect({
@@ -31,14 +31,25 @@ function SearchableSelect({
 }: SearchableSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const preserveQueryOnClose = useRef(false);
   
   const selectedOption = options.find(o => o.id === value);
+  const selectedLabel = selectedOption?.label;
   
   useEffect(() => {
     if (!isOpen) {
-      setSearch(selectedOption ? selectedOption.label : '');
+      if (preserveQueryOnClose.current) {
+        preserveQueryOnClose.current = false;
+        return;
+      }
+      setSearch(selectedLabel || '');
     }
-  }, [isOpen, selectedOption]);
+  }, [isOpen, selectedLabel]);
+
+  const closeSearch = (preserveQuery = false) => {
+    preserveQueryOnClose.current = preserveQuery;
+    setIsOpen(false);
+  };
 
   const filtered = options.filter(o =>
     matchesSearch(search, [o.label, o.sublabel, o.obs, ...(o.searchKeys || [])])
@@ -92,7 +103,7 @@ function SearchableSelect({
                 </li>
               ))
             )}
-            {renderSearchAction?.(search, filtered.length, () => setIsOpen(false))}
+            {renderSearchAction?.(search, filtered.length, closeSearch)}
           </ul>
         </>
       )}
@@ -1814,7 +1825,7 @@ ${empresaNome}`;
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      closeSearch();
+                                      closeSearch(true);
                                       handleOpenNewOrderProduct(term);
                                     }}
                                     className="w-full min-h-10 rounded-lg bg-emerald-600 px-3 py-2 text-left text-xs font-bold text-white hover:bg-emerald-700"

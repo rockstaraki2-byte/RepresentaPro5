@@ -12,6 +12,7 @@ export interface ProductClaimTransaction {
   getProduct(id: string): Promise<Produto | null>;
   getCodeClaim(id: string): Promise<ProductCodeClaim | null>;
   createProduct(product: Produto): Promise<void> | void;
+  updateProduct(product: Produto): Promise<void> | void;
   setCodeClaim(id: string, claim: ProductCodeClaim): Promise<void> | void;
 }
 
@@ -37,3 +38,4 @@ export interface OrderProductDraft {
 }
 export declare function buildOrderItemFromProduct(product: Produto, draft: OrderProductDraft, id: string): import('./types').OrderItem;
 export declare function createProductWithClaims(product: Omit<Produto, 'id'>, store: ProductClaimStore): Promise<{ product: Produto; created: boolean }>;
+export declare function updateProductWithClaims(product: Produto, store: ProductClaimStore): Promise<{ product: Produto; updated: boolean }>;

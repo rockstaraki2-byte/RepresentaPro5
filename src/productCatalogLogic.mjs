@@ -34,7 +34,7 @@ export function matchesSearch(query, textValues = [], documentValues = []) {
 }
 
 function inCatalogScope(product, tenantId, representadaId) {
-  return product.representadaId === representadaId
+  return (product.representadaId || '') === representadaId
     && (!tenantId || product.empresaRepresentacaoId === tenantId);
 }
 
@@ -120,7 +120,7 @@ export function buildOrderItemFromProduct(product, draft, id) {
 function sameCatalogIdentity(product, tenantId, representadaId, normalizedName) {
   return Boolean(product)
     && product.empresaRepresentacaoId === tenantId
-    && product.representadaId === representadaId
+    && (product.representadaId || '') === representadaId
     && normalizeCatalogValue(product.nome) === normalizedName;
 }
 
@@ -137,9 +137,7 @@ export async function createProductWithClaims(product, store) {
   const normalizedName = normalizeCatalogValue(name);
   const normalizedCode = normalizeCatalogValue(code);
 
-  if (!tenantId || !representadaId) {
-    throw new Error('Selecione uma representada vinculada à empresa ativa.');
-  }
+  if (!tenantId) throw new Error('A empresa do produto não foi identificada.');
   if (!name || !code) throw new Error('Informe o nome e o código do produto.');
 
   const productId = await store.makeProductId(tenantId, representadaId, normalizedName);
@@ -152,17 +150,24 @@ export async function createProductWithClaims(product, store) {
       if (!sameCatalogIdentity(existingProduct, tenantId, representadaId, normalizedName)) {
         throw new Error('Não foi possível confirmar a identidade do produto. Atualize o catálogo e tente novamente.');
       }
+      if (normalizeCatalogValue(existingProduct.codigo) !== normalizedCode) {
+        throw new Error(`O produto “${existingProduct.nome}” já existe neste catálogo com outro código.`);
+      }
       return { product: existingProduct, created: false };
     }
 
     const existingClaim = await transaction.getCodeClaim(claimId);
     if (existingClaim) {
       const claimedProduct = await transaction.getProduct(existingClaim.productId);
-      if (sameCatalogIdentity(claimedProduct, tenantId, representadaId, normalizedName)) {
+      if (sameCatalogIdentity(claimedProduct, tenantId, representadaId, normalizedName)
+        && normalizeCatalogValue(claimedProduct.codigo) === normalizedCode) {
         return { product: claimedProduct, created: false };
       }
       if (claimedProduct && normalizeCatalogValue(claimedProduct.codigo) === normalizedCode) {
         throw new Error(`O código ${code} já está cadastrado para outro produto desta representada.`);
+      }
+      if (sameCatalogIdentity(claimedProduct, tenantId, representadaId, normalizedName)) {
+        throw new Error(`O produto “${claimedProduct.nome}” já existe neste catálogo com outro código.`);
       }
       // The previous product was renamed or removed. Reassigning its stale code
       // reservation is safe because the transaction reads both documents.
@@ -177,5 +182,54 @@ export async function createProductWithClaims(product, store) {
       codigo: code,
     });
     return { product: productToSave, created: true };
+  });
+}
+
+/** Updates a product and reserves its current code in the same transaction. */
+export async function updateProductWithClaims(product, store) {
+  const tenantId = String(product.empresaRepresentacaoId ?? '').trim();
+  const representadaId = String(product.representadaId ?? '').trim();
+  const productId = String(product.id ?? '').trim();
+  const name = String(product.nome ?? '').trim();
+  const code = String(product.codigo ?? '').trim().toUpperCase();
+  const normalizedCode = normalizeCatalogValue(code);
+
+  if (!tenantId || !productId) throw new Error('A empresa e o produto precisam estar identificados.');
+  if (!name || !code) throw new Error('Informe o nome e o código do produto.');
+
+  const claimId = await store.makeCodeClaimId(tenantId, representadaId, normalizedCode);
+  const productToSave = { ...product, codigo: code, nome: name, representadaId: representadaId || undefined };
+
+  return store.runTransaction(async (transaction) => {
+    const existingProduct = await transaction.getProduct(productId);
+    if (!existingProduct) throw new Error('O produto não foi encontrado. Atualize o catálogo e tente novamente.');
+    if (existingProduct.empresaRepresentacaoId !== tenantId) {
+      throw new Error('Não é permitido mover o produto para outra empresa.');
+    }
+
+    const existingClaim = await transaction.getCodeClaim(claimId);
+    if (existingClaim) {
+      const claimedProduct = await transaction.getProduct(existingClaim.productId);
+      const sameProduct = claimedProduct?.id === productId;
+      if (claimedProduct
+        && normalizeCatalogValue(claimedProduct.codigo) === normalizedCode
+        && !sameProduct) {
+        throw new Error(`O código ${code} já está cadastrado para outro produto desta representada.`);
+      }
+      if (sameProduct && normalizeCatalogValue(existingClaim.codigo) === normalizedCode) {
+        await transaction.updateProduct(productToSave);
+        return { product: productToSave, updated: true };
+      }
+    }
+
+    await transaction.updateProduct(productToSave);
+    await transaction.setCodeClaim(claimId, {
+      id: claimId,
+      empresaRepresentacaoId: tenantId,
+      representadaId,
+      productId,
+      codigo: code,
+    });
+    return { product: productToSave, updated: true };
   });
 }
