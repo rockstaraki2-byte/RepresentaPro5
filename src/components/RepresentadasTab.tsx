@@ -29,8 +29,8 @@ import { savePdfToIndexedDB, getPdfFromIndexedDB } from '../lib/pdfStorage';
 interface RepresentadasTabProps {
   representadas: Representada[];
   pedidos: Pedido[];
-  onAdd: (rep: Representada) => void;
-  onEdit: (rep: Representada) => void;
+  onAdd: (rep: Representada) => void | Promise<void>;
+  onEdit: (rep: Representada) => void | Promise<void>;
   onDelete: (id: string) => void;
   currentUser?: any;
 }
@@ -46,6 +46,7 @@ export default function RepresentadasTab({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isFormExpanded, setIsFormExpanded] = useState(false);
   const [isSearchingCnpj, setIsSearchingCnpj] = useState(false);
+  const [isSavingRepresentada, setIsSavingRepresentada] = useState(false);
   const [activeCatalogViewer, setActiveCatalogViewer] = useState<{ url: string; title: string; filename?: string } | null>(null);
   
   const [form, setForm] = useState<Partial<Representada>>({
@@ -152,8 +153,9 @@ export default function RepresentadasTab({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingRepresentada) return;
 
     if (!form.nomeFantasia?.trim() || !form.razaoSocial?.trim() || !form.cnpj?.trim()) {
       setValidationError('Por favor, preencha os campos obrigatórios (Nome Fantasia, Razão Social e CNPJ).');
@@ -186,18 +188,27 @@ export default function RepresentadasTab({
       catalogoNome: form.catalogoNome || '',
     };
 
-    if (finalForm.catalogoUrl && finalForm.catalogoUrl.startsWith('data:')) {
-      savePdfToIndexedDB(finalForm.id, finalForm.catalogoUrl);
-    }
+    setIsSavingRepresentada(true);
+    setValidationError(null);
+    try {
+      if (editingId) {
+        await onEdit(finalForm);
+      } else {
+        await onAdd(finalForm);
+      }
 
-    if (editingId) {
-      onEdit(finalForm);
-    } else {
-      onAdd(finalForm);
-    }
+      if (finalForm.catalogoUrl && finalForm.catalogoUrl.startsWith('data:')) {
+        savePdfToIndexedDB(finalForm.id, finalForm.catalogoUrl);
+      }
 
-    resetForm();
-    setIsFormExpanded(false); // Collapsed on success
+      resetForm();
+      setIsFormExpanded(false); // Collapsed on success
+    } catch (error) {
+      console.error('Não foi possível salvar a representada.', error);
+      setValidationError('Não foi possível salvar a representada. Seus dados foram mantidos; verifique sua conexão e permissão e tente novamente.');
+    } finally {
+      setIsSavingRepresentada(false);
+    }
   };
 
   const handleOpenCatalog = async (rep: Partial<Representada>) => {
@@ -527,7 +538,8 @@ export default function RepresentadasTab({
                 <button 
                   type="button"
                   onClick={() => { resetForm(); setIsFormExpanded(false); }}
-                  className="px-4 py-2 border border-slate-200 text-slate-600 rounded-lg text-xs font-medium hover:bg-slate-50 cursor-pointer"
+                  disabled={isSavingRepresentada}
+                  className="px-4 py-2 border border-slate-200 text-slate-600 rounded-lg text-xs font-medium hover:bg-slate-50 cursor-pointer disabled:cursor-wait disabled:opacity-60"
                 >
                   Cancelar
                 </button>
@@ -537,9 +549,10 @@ export default function RepresentadasTab({
                     const formElem = document.getElementById('rep-form-elem') as HTMLFormElement;
                     if (formElem) formElem.requestSubmit();
                   }}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2 rounded-lg text-xs font-bold transition-all shadow-sm cursor-pointer"
+                  disabled={isSavingRepresentada}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2 rounded-lg text-xs font-bold transition-all shadow-sm cursor-pointer disabled:cursor-wait disabled:opacity-60"
                 >
-                  {editingId ? 'Salvar Alterações' : 'Cadastrar Representada'}
+                  {isSavingRepresentada ? 'Salvando…' : editingId ? 'Salvar Alterações' : 'Cadastrar Representada'}
                 </button>
               </div>
             </motion.div>

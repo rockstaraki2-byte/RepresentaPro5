@@ -494,7 +494,8 @@ service cloud.firestore {
       allow get, list: if canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
         && permissionEnabled('verRepresentadas', true);
       allow create: if validRepresentada(request.resource.data, id)
-        && isTenantAdmin()
+        && (isTenantAdmin()
+          || (activeMember() && profile().role == 'Representante'))
         && canAccessTenant(request.resource.data.empresaRepresentacaoId);
       allow update: if validRepresentada(request.resource.data, id)
         && request.resource.data.empresaRepresentacaoId == resource.data.empresaRepresentacaoId
