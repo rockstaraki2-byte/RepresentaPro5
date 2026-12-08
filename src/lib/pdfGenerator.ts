@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { Pedido, Cliente, Representada } from '../types';
 import { formatarMoeda, formatarData, calcularParcelas, formatarTipoFaturamento } from '../utils';
+import { formatOrderFreightCopyText, getOrderFreightModeLabel } from '../orderFreightLogic';
 
 /**
  * Generates a clean, professional vector-based PDF for a single sales order.
@@ -91,9 +92,7 @@ export function gerarPedidoPDF(
   doc.setFontSize(8);
   const fatRaw = pedido.tipoFaturamento || cliente?.tipoFaturamento;
   const fatTxt = formatarTipoFaturamento(fatRaw, pedido.percentualNfPauta);
-  const freteTxt = pedido.opcaoFrete && pedido.opcaoFrete !== 'nenhum' 
-    ? `${pedido.tipoFrete || 'FOB'} (${pedido.valorFrete ? formatarMoeda(pedido.valorFrete) : 'R$ 0,00'})` 
-    : 'Sem Frete';
+  const freteTxt = formatOrderFreightCopyText(pedido, formatarMoeda, 'Sem Frete');
   doc.text(`Emissão: ${formatarData(pedido.dataPedido)}   |   Faturamento: ${fatTxt}   |   Frete: ${freteTxt}   |   Status: ${pedido.status.toUpperCase()}`, 20, 62);
 
   let y = 74;
@@ -323,7 +322,7 @@ export function gerarPedidoPDF(
   doc.text(formatarMoeda(subtotalProd), 190, y + 12, { align: 'right' });
 
   if (temFrete) {
-    const labelFrete = `Frete (${pedido.tipoFrete || 'FOB'}):`;
+    const labelFrete = `Frete (${getOrderFreightModeLabel(pedido)}):`;
     doc.text(labelFrete, 120, y + 18);
     doc.text(formatarMoeda(pedido.valorFrete || 0), 190, y + 18, { align: 'right' });
 

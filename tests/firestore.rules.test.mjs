@@ -272,6 +272,29 @@ test('limits a seller to orders they created', async () => {
   await assertFails(getDoc(doc(db, 'pedidos', 'order-seller-b')));
 });
 
+test('persists the manually entered por m³ freight fields on an order', async () => {
+  const db = environment.authenticatedContext('admin-a', {
+    email: 'admin-a@example.com',
+    email_verified: true,
+  }).firestore();
+  const m3Order = {
+    ...order('order-freight-m3', 'tenant-a', 'admin-a'),
+    opcaoFrete: 'por_m3',
+    tipoFrete: 'CIF',
+    valorFrete: 64.25,
+    valorFreteManual: 64.25,
+    freteSomarNoTotal: true,
+  };
+
+  await assertSucceeds(setDoc(doc(db, 'pedidos', m3Order.id), m3Order));
+  const reopened = await assertSucceeds(getDoc(doc(db, 'pedidos', m3Order.id)));
+  assert.equal(reopened.data().opcaoFrete, 'por_m3');
+  assert.equal(reopened.data().valorFrete, 64.25);
+  assert.equal(reopened.data().valorFreteManual, 64.25);
+  assert.equal(reopened.data().freteTarifaPorM3, undefined);
+  assert.equal(reopened.data().freteVolumeM3, undefined);
+});
+
 test('permits the verified system administrator to inspect all tenants', async () => {
   const db = environment.authenticatedContext('system-admin-uid', {
     email: 'rockstaraki2@gmail.com',
