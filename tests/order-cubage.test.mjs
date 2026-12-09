@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildOrderCubageFields, calculateOrderCubage, formatVolumeM3, parseBrazilianDecimal } from '../src/orderCubageLogic.mjs';
+import { buildOrderCubageFields, calculateOrderCubage, formatVolumeM3, MANUAL_CUBAGE_VALIDATION_MESSAGE, parseBrazilianDecimal } from '../src/orderCubageLogic.mjs';
 
 const orderItem = (overrides = {}) => ({ id: 'item-1', produtoId: 'sku-1', descricao: 'Caixa demo', quantidade: 2, ...overrides });
 const product = (dimensions, overrides = {}) => ({ id: 'sku-1', ...overrides, dimensoesEmbalagem: dimensions });
@@ -75,5 +75,15 @@ describe('order cubage', () => {
       error: null,
     });
     assert.match(buildOrderCubageFields('calculado', '0,3', true).error, /Recalcule/);
+  });
+
+  it('rejects zero manual volume with the UI validation message', () => {
+    for (const value of ['0', '0,0', '0.000']) {
+      assert.deepEqual(buildOrderCubageFields('manual', value), {
+        fields: null,
+        error: MANUAL_CUBAGE_VALIDATION_MESSAGE,
+      });
+    }
+    assert.equal(buildOrderCubageFields('manual', '1,25').error, null);
   });
 });

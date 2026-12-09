@@ -3,6 +3,7 @@ const DIMENSION_UNIT_TO_METERS = {
   cm: 0.01,
   m: 1,
 };
+export const MANUAL_CUBAGE_VALIDATION_MESSAGE = 'Informe um volume total em m³ válido. Use vírgula ou ponto decimal.';
 
 function normalizeVariant(value) {
   return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('pt-BR');
@@ -23,11 +24,11 @@ export function buildOrderCubageFields(mode, volumeInput, needsRecalculation = f
     return { fields: null, error: 'Recalcule a cubagem pelos itens atuais antes de salvar o pedido.' };
   }
   const volumeM3 = parseBrazilianDecimal(volumeInput);
-  if (volumeM3 === null || volumeM3 < 0) {
+  if (volumeM3 === null || volumeM3 <= 0) {
     return {
       fields: null,
       error: mode === 'manual'
-        ? 'Informe um volume total em m³ válido. Use vírgula ou ponto decimal.'
+        ? MANUAL_CUBAGE_VALIDATION_MESSAGE
         : 'Calcule um volume válido em m³ antes de salvar o pedido.',
     };
   }

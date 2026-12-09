@@ -5,6 +5,7 @@ export interface CubageCalculationResult {
   errors: string[];
 }
 
+export declare const MANUAL_CUBAGE_VALIDATION_MESSAGE: string;
 export declare function parseBrazilianDecimal(value: string | number | null | undefined): number | null;
 export declare function buildOrderCubageFields(
   mode: '' | 'manual' | 'calculado',

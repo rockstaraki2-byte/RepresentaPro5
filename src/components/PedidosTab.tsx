@@ -11,7 +11,7 @@ import type { OrderTextDraft } from '../orderTextDraft';
 import { buildOrderItemFromProduct, findEquivalentCatalogProduct, getCatalogSearchMatches, matchesSearch, suggestCatalogProductCode } from '../productCatalogLogic.mjs';
 import { buildOrderFreightFields, calculateOrderFreightValue, calculateOrderTotal, formatOrderFreightCopyText, getOrderFreightInputValue, getOrderFreightModeLabel, type OrderFreightOption } from '../orderFreightLogic';
 import { shouldShowRepresentadaEmailInOrderCopy } from '../orderCopyLogic';
-import { buildOrderCubageFields, calculateOrderCubage, formatVolumeM3, parseBrazilianDecimal } from '../orderCubageLogic.mjs';
+import { buildOrderCubageFields, calculateOrderCubage, formatVolumeM3, MANUAL_CUBAGE_VALIDATION_MESSAGE, parseBrazilianDecimal } from '../orderCubageLogic.mjs';
 
 const normalizeSearchText = (value: string) =>
   value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
@@ -1026,9 +1026,11 @@ ${empresaNome}`;
 
     const cubageResult = buildOrderCubageFields(cubagemModo, volumeCubagemInput, cubagemNeedsRecalculation);
     if (cubageResult.error || !cubageResult.fields) {
+      setCubagemError(cubageResult.error || 'Informe ou calcule a cubagem do pedido.');
       setValidationError(cubageResult.error || 'Informe ou calcule a cubagem do pedido.');
       return;
     }
+    setCubagemError('');
 
     if ((tipoFaturamento === 'Nf pauta' || tipoFaturamento === 'Nf Pauta') && (!percentualNfPauta || Number(percentualNfPauta) <= 0)) {
       setValidationError('Por favor, informe a porcentagem mínima de venda com Nota Fiscal (% NF Pauta).');
@@ -1752,7 +1754,12 @@ ${empresaNome}`;
                               inputMode="decimal"
                               placeholder="Ex.: 1,250"
                               value={volumeCubagemInput}
-                              onChange={(event) => setVolumeCubagemInput(event.target.value)}
+                              onChange={(event) => {
+                                const value = event.target.value;
+                                setVolumeCubagemInput(value);
+                                const parsed = parseBrazilianDecimal(value);
+                                setCubagemError(parsed !== null && parsed <= 0 ? MANUAL_CUBAGE_VALIDATION_MESSAGE : '');
+                              }}
                               className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono font-bold text-slate-800 focus:border-emerald-600 focus:outline-none"
                             />
                           </div>
@@ -2490,6 +2497,12 @@ ${empresaNome}`;
                             <span>Frete ({getOrderFreightModeLabel(p)}):</span>
                           </span>
                           <span className="text-slate-700 font-bold">{formatarMoeda(p.valorFrete || 0)}</span>
+                        </div>
+                      )}
+                      {getOrderCubageText(p) && (
+                        <div className="flex justify-between font-mono text-[10px]">
+                          <span className="text-slate-400 uppercase tracking-wider">Volume:</span>
+                          <span className="text-slate-700 font-bold">{getOrderCubageText(p)}</span>
                         </div>
                       )}
                       <div className="flex justify-between items-center font-mono text-[10px] pt-1 border-t border-slate-200/60">
