@@ -17,10 +17,12 @@ import {
   X,
   TrendingUp,
   SlidersHorizontal,
-  AlertTriangle
+  AlertTriangle,
+  Download
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { matchesSearch } from '../productCatalogLogic.mjs';
+import { buildClientPdfRows, scopeRecordsForSelectedCompany } from '../catalogExportLogic.mjs';
 
 interface ClientesTabProps {
   clientes: Cliente[];
@@ -30,6 +32,7 @@ interface ClientesTabProps {
   onEdit: (cli: Cliente) => void;
   onDelete: (id: string) => void;
   currentUser?: any;
+  activeEmpresaId?: string;
 }
 
 export default function ClientesTab({
@@ -40,6 +43,7 @@ export default function ClientesTab({
   onEdit,
   onDelete,
   currentUser,
+  activeEmpresaId,
 }: ClientesTabProps) {
   const userPermissions = getUserPermissions(currentUser);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -204,6 +208,32 @@ export default function ClientesTab({
       [cliente.cnpj],
     )
   );
+  const clientesExportaveis = scopeRecordsForSelectedCompany(clientesFiltrados, activeEmpresaId);
+
+  const handleExportPdf = async () => {
+    if (!clientesExportaveis.length) return;
+    try {
+      const { saveCatalogPdf } = await import('../lib/catalogPdf');
+      saveCatalogPdf('Cadastro de Clientes', 'Clientes.pdf', [
+        { label: 'Código', weight: 0.12 },
+        { label: 'CNPJ / CPF', weight: 0.26 },
+        { label: 'Descrição', weight: 0.47 },
+        { label: 'CEP', weight: 0.15 },
+      ], buildClientPdfRows(clientesExportaveis));
+    } catch {
+      alert('Não foi possível gerar o PDF dos clientes. Tente novamente.');
+    }
+  };
+
+  const handleExportXlsx = async () => {
+    if (!clientesExportaveis.length) return;
+    try {
+      const { saveCatalogXlsx } = await import('../lib/catalogXlsx.mjs');
+      saveCatalogXlsx('Clientes', 'Clientes.xlsx', ['Código', 'CNPJ / CPF', 'Descrição', 'CEP'], buildClientPdfRows(clientesExportaveis));
+    } catch {
+      alert('Não foi possível gerar a planilha dos clientes. Tente novamente.');
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -495,6 +525,33 @@ export default function ClientesTab({
           <h4 className="font-serif font-bold text-base text-slate-700">
             Sua Carteira de Clientes ({clientesFiltrados.length})
           </h4>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
+          {userPermissions.verClientes && (
+            <>
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              disabled={clientesExportaveis.length === 0}
+              title={activeEmpresaId === 'all' ? 'Selecione uma empresa para exportar sem misturar cadastros.' : undefined}
+              aria-label={`Exportar ${clientesExportaveis.length} clientes filtrados em PDF`}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Download className="h-4 w-4" />
+              Exportar PDF
+            </button>
+            <button
+              type="button"
+              onClick={handleExportXlsx}
+              disabled={clientesExportaveis.length === 0}
+              title={activeEmpresaId === 'all' ? 'Selecione uma empresa para exportar sem misturar cadastros.' : undefined}
+              aria-label={`Exportar ${clientesExportaveis.length} clientes filtrados em Excel`}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-bold text-sky-800 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Download className="h-4 w-4" />
+              Exportar XLSX
+            </button>
+            </>
+          )}
           <div className="relative w-full sm:max-w-xl sm:flex-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
             <input
@@ -516,6 +573,7 @@ export default function ClientesTab({
                 <X className="w-4 h-4" />
               </button>
             )}
+          </div>
           </div>
         </div>
         {clientesFiltrados.length === 0 ? (

@@ -22,7 +22,9 @@
     "test:firestore-rules": "npx --yes firebase-tools@14.27.0 emulators:exec --project demo-representapro-security --only firestore \"node tests/firestore.rules.test.mjs\"",
     "audit:firestore-tenants": "node scripts/audit-firestore-tenant-readiness.mjs",
     "cleanup:firestore-secrets": "node scripts/cleanup-firestore-sensitive-fields.mjs",
-    "test:product-catalog": "node --test tests/product-catalog-logic.test.mjs"
+    "test:product-catalog": "node --test tests/product-catalog-logic.test.mjs",
+    "test:catalog-export": "node --import tsx --test tests/catalog-export-logic.test.mjs tests/catalog-pdf.test.ts",
+    "test:catalog-xlsx": "node --test tests/catalog-xlsx.test.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -31,6 +33,7 @@
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "firebase": "^10.12.0",
+    "fflate": "^0.8.1",
     "html2canvas": "^1.4.1",
     "jspdf": "^4.2.1",
     "lucide-react": "^0.546.0",

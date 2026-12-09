@@ -1402,6 +1402,7 @@ export default function App() {
                     onEdit={handleEditRepresentada}
                     onDelete={handleDeleteRepresentada}
                     currentUser={currentUser}
+                    activeEmpresaId={activeEmpresaId}
                   />
                 )}
 
@@ -1414,6 +1415,7 @@ export default function App() {
                     onEdit={handleEditCliente}
                     onDelete={handleDeleteCliente}
                     currentUser={currentUser}
+                    activeEmpresaId={activeEmpresaId}
                   />
                 )}
 
@@ -1442,6 +1444,7 @@ export default function App() {
                     onEdit={handleEditProduto}
                     onDelete={handleDeleteProduto}
                     currentUser={currentUser}
+                    activeEmpresaId={activeEmpresaId}
                   />
                 )}
 

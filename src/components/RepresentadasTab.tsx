@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Representada, Pedido } from '../types';
-import { formatarCNPJ, formatarMoeda, formatarTelefone, consultarCNPJ } from '../utils';
+import { formatarCNPJ, formatarMoeda, formatarTelefone, consultarCNPJ, getUserPermissions } from '../utils';
 import { 
   Plus, 
   Edit3, 
@@ -20,12 +20,14 @@ import {
   X,
   Eye,
   ExternalLink,
-  Paperclip
+  Paperclip,
+  Download
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import CatalogViewerModal from './CatalogViewerModal';
 import { savePdfToIndexedDB, getPdfFromIndexedDB } from '../lib/pdfStorage';
 import { matchesSearch } from '../productCatalogLogic.mjs';
+import { buildRepresentadaPdfRows, scopeRecordsForSelectedCompany } from '../catalogExportLogic.mjs';
 
 interface RepresentadasTabProps {
   representadas: Representada[];
@@ -34,6 +36,7 @@ interface RepresentadasTabProps {
   onEdit: (rep: Representada) => void | Promise<void>;
   onDelete: (id: string) => void;
   currentUser?: any;
+  activeEmpresaId?: string;
 }
 
 export default function RepresentadasTab({
@@ -43,7 +46,9 @@ export default function RepresentadasTab({
   onEdit,
   onDelete,
   currentUser,
+  activeEmpresaId,
 }: RepresentadasTabProps) {
+  const userPermissions = getUserPermissions(currentUser);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isFormExpanded, setIsFormExpanded] = useState(false);
   const [isSearchingCnpj, setIsSearchingCnpj] = useState(false);
@@ -88,6 +93,32 @@ export default function RepresentadasTab({
   const representadasFiltradas = representadas.filter((rep) =>
     matchesSearch(searchQuery, [rep.nomeFantasia, rep.razaoSocial], [rep.cnpj])
   );
+  const representadasExportaveis = scopeRecordsForSelectedCompany(representadasFiltradas, activeEmpresaId);
+
+  const handleExportPdf = async () => {
+    if (!representadasExportaveis.length) return;
+    try {
+      const { saveCatalogPdf } = await import('../lib/catalogPdf');
+      saveCatalogPdf('Cadastro de Representadas', 'Representadas.pdf', [
+        { label: 'Código', weight: 0.12 },
+        { label: 'CNPJ / CPF', weight: 0.26 },
+        { label: 'Descrição', weight: 0.47 },
+        { label: 'CEP', weight: 0.15 },
+      ], buildRepresentadaPdfRows(representadasExportaveis));
+    } catch {
+      alert('Não foi possível gerar o PDF das representadas. Tente novamente.');
+    }
+  };
+
+  const handleExportXlsx = async () => {
+    if (!representadasExportaveis.length) return;
+    try {
+      const { saveCatalogXlsx } = await import('../lib/catalogXlsx.mjs');
+      saveCatalogXlsx('Representadas', 'Representadas.xlsx', ['Código', 'CNPJ / CPF', 'Descrição', 'CEP'], buildRepresentadaPdfRows(representadasExportaveis));
+    } catch {
+      alert('Não foi possível gerar a planilha das representadas. Tente novamente.');
+    }
+  };
 
   const handleCatalogFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -584,6 +615,7 @@ export default function RepresentadasTab({
 
       {/* Busca e lista de Representadas */}
       <div className="space-y-3">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="relative w-full max-w-2xl">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
           <input
@@ -605,6 +637,33 @@ export default function RepresentadasTab({
               <X className="w-4 h-4" />
             </button>
           )}
+        </div>
+        {userPermissions.verRepresentadas && (
+          <>
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            disabled={representadasExportaveis.length === 0}
+            title={activeEmpresaId === 'all' ? 'Selecione uma empresa para exportar sem misturar cadastros.' : undefined}
+            aria-label={`Exportar ${representadasExportaveis.length} representadas filtradas em PDF`}
+            className="inline-flex min-h-11 items-center justify-center gap-2 self-start rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50 sm:self-auto"
+          >
+            <Download className="h-4 w-4" />
+            Exportar PDF
+          </button>
+          <button
+            type="button"
+            onClick={handleExportXlsx}
+            disabled={representadasExportaveis.length === 0}
+            title={activeEmpresaId === 'all' ? 'Selecione uma empresa para exportar sem misturar cadastros.' : undefined}
+            aria-label={`Exportar ${representadasExportaveis.length} representadas filtradas em Excel`}
+            className="inline-flex min-h-11 items-center justify-center gap-2 self-start rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-bold text-sky-800 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50 sm:self-auto"
+          >
+            <Download className="h-4 w-4" />
+            Exportar XLSX
+          </button>
+          </>
+        )}
         </div>
 
         <h4 className="font-serif font-bold text-base text-slate-700">
