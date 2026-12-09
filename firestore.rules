@@ -709,18 +709,19 @@ service cloud.firestore {
         && (isTenantAdmin() || ownsOrder(resource.data));
     }
 
-    // Per-user, per-tenant send quota and 24-hour idempotency keys. This small
-    // control document is shared across Vercel instances. Rules enforce the
-    // fixed window so a browser cannot reset its own counter early.
-    match /emailSendLimits/{uid} {
-      allow get: if activeMember() && uid == request.auth.uid;
+    // Per-user, per-tenant send quota and 24-hour idempotency keys. Keeping
+    // tenant in the document ID lets a transferred user start a separate limit
+    // record without weakening the old tenant's idempotency window.
+    match /emailSendLimits/{id} {
+      allow get: if activeMember()
+        && id == 'user-' + request.auth.uid + '__tenant-' + profile().empresaRepresentacaoId;
       allow list: if false;
       allow create: if activeMember()
-        && uid == request.auth.uid
-        && validEmailSendControlCreate(uid);
+        && id == 'user-' + request.auth.uid + '__tenant-' + profile().empresaRepresentacaoId
+        && validEmailSendControlCreate(request.auth.uid);
       allow update: if activeMember()
-        && uid == request.auth.uid
-        && validEmailSendControlUpdate(uid);
+        && id == 'user-' + request.auth.uid + '__tenant-' + profile().empresaRepresentacaoId
+        && validEmailSendControlUpdate(request.auth.uid);
       allow delete: if false;
     }
 

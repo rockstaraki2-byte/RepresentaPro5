@@ -4,6 +4,7 @@ import { after, describe, it } from 'node:test';
 import nodemailer from 'nodemailer';
 import {
   canSendOrderEmail,
+  canReadOrderPdf,
   claimEmailSendAttempt,
   createFirebaseRestAdapters,
   createOrderEmailPdfHandler,
@@ -11,14 +12,18 @@ import {
   deriveOrderEmailIdempotencyHash,
   resolveTenantEmailEnvironmentNames,
   resolveTenantGmailCredentials,
+  resolveEmailSendControlDocumentId,
   validateOrderEmailPayload,
 } from '../src/orderEmailSendApi.mjs';
 import {
+  buildOrderEmailGreeting,
   buildOrderEmailMailtoUrl,
   createOrderEmailPdfPayload,
   createOrderEmailPayload,
+  fetchAuthorizedOrderPdf,
   measureSerializedRequestBytes,
   MAX_ORDER_EMAIL_REQUEST_BYTES,
+  orderEmailSendFailureMessage,
   safeOrderEmailPdfFilename,
 } from '../src/orderEmailClientLogic.mjs';
 import { createOrderEmailSendMail, resolveOrderEmailRuntimeMode, resolveOrderEmailTransport } from '../src/orderEmailRuntime.mjs';
@@ -81,22 +86,28 @@ function makeDocuments(overrides = {}) {
 }
 
 function makeMemoryControlStore({ now = () => Date.parse('2026-12-08T12:00:00.000Z') } = {}) {
-  let record = null;
+  const records = new Map();
   let generation = 0;
-  const readControl = async () => record ? structuredClone(record) : null;
-  const writeControl = async ({ control, updateTime, create }) => {
-    if (create ? record !== null : !record || record.updateTime !== updateTime) {
+  const keyFor = (uid, tenantId) => `${uid}|${tenantId}`;
+  const readControl = async (uid, tenantId) => {
+    const record = records.get(keyFor(uid, tenantId));
+    return record ? structuredClone(record) : null;
+  };
+  const writeControl = async ({ uid, control, updateTime, create }) => {
+    const key = keyFor(uid, control.empresaRepresentacaoId);
+    const record = records.get(key);
+    if (create ? record !== undefined : !record || record.updateTime !== updateTime) {
       const error = new Error('Concurrent write');
       error.code = 'precondition-conflict';
       throw error;
     }
-    record = { data: structuredClone(control), updateTime: `memory-version-${++generation}` };
+    records.set(key, { data: structuredClone(control), updateTime: `memory-version-${++generation}` });
   };
   return {
     readControl,
     writeControl,
     claim: (input) => claimEmailSendAttempt({ ...input, now, readControl, writeControl }),
-    snapshot: () => structuredClone(record),
+    snapshot: (uid = FAKE_UID, tenantId = FAKE_TENANT) => structuredClone(records.get(keyFor(uid, tenantId)) || null),
   };
 }
 
@@ -119,7 +130,7 @@ function makeHandler({
   reserveEmailSend = async () => ({ status: 'reserved' }),
   generatePdf = async () => FAKE_PDF,
   assertSendTransportReady = async () => {},
-  sendMail = async () => {},
+  sendMail = async (message) => ({ accepted: message.to, rejected: [] }),
   verifyCalls,
   documentCalls,
   logger = { warn() {} },
@@ -156,7 +167,7 @@ async function invokePdf(handler, body = { orderId: 'order-demo-1' }, authorizat
   return res;
 }
 
-async function createFakeSmtpServer({ rejectAuth = false } = {}) {
+async function createFakeSmtpServer({ rejectAuth = false, rejectRecipient = '' } = {}) {
   const receivedMessages = [];
   const server = net.createServer((socket) => {
     socket.setEncoding('utf8');
@@ -202,8 +213,13 @@ async function createFakeSmtpServer({ rejectAuth = false } = {}) {
         } else if (/^AUTH LOGIN$/i.test(line)) {
           authLoginStep = 1;
           socket.write('334 VXNlcm5hbWU6\r\n');
-        } else if (/^(MAIL FROM|RCPT TO):?/i.test(line)) {
+        } else if (/^MAIL FROM\b/i.test(line)) {
           socket.write('250 2.1.0 Accepted by local simulator\r\n');
+        } else if (/^RCPT TO\b/i.test(line)) {
+          const recipient = /^RCPT TO:\s*<([^>]+)>/i.exec(line)?.[1]?.toLowerCase() || '';
+          socket.write(recipient && recipient === rejectRecipient.toLowerCase()
+            ? '550 5.1.1 Rejected by local simulator\r\n'
+            : '250 2.1.5 Accepted by local simulator\r\n');
         } else if (/^DATA$/i.test(line)) {
           dataMode = true;
           socket.write('354 End data with <CR><LF>.<CR><LF>\r\n');
@@ -239,6 +255,8 @@ describe('tenant Gmail resolver and client fallback', () => {
       user: 'EMAIL_GMAIL_USER_EMP_0042',
       password: 'EMAIL_GMAIL_PASS_EMP_0042',
     });
+    assert.equal(resolveEmailSendControlDocumentId('uid-demo', 'emp-42'), 'user-uid-demo__tenant-emp-42');
+    assert.throws(() => resolveEmailSendControlDocumentId('unsafe/uid', 'emp-42'), /identity is invalid/);
     for (const invalid of ['EMP-42', 'emp-', 'emp-42x', 'company-42', 42, null]) {
       assert.equal(resolveTenantEmailEnvironmentNames(invalid), null);
     }
@@ -273,6 +291,37 @@ describe('tenant Gmail resolver and client fallback', () => {
     assert.match(mailto, /^mailto:client%40example\.test\?/);
     assert.doesNotMatch(mailto, /pdfBase64|fake-app-password|GMAIL_USER/);
     assert.equal(safeOrderEmailPdfFilename('../demo/1'), 'Pedido____demo_1.pdf');
+  });
+
+  it('builds a greeting for the selected recipient and explains safe transport failures', () => {
+    assert.equal(buildOrderEmailGreeting('fornecedor', 'Contato Cliente', 'Contato Fábrica'), 'Prezado(a) Contato Fábrica');
+    assert.equal(buildOrderEmailGreeting('fornecedor', 'Contato Cliente', ''), 'Prezado(a) Fornecedor');
+    assert.equal(buildOrderEmailGreeting('ambos', 'Contato Cliente', 'Contato Fábrica'), 'Prezados,');
+    assert.match(orderEmailSendFailureMessage({ failureReason: 'transport-not-configured' }), /não estão configurados neste ambiente/);
+    assert.match(orderEmailSendFailureMessage({ failureReason: 'transient', uncertain: true }), /Confira a pasta Enviados/);
+    assert.match(orderEmailSendFailureMessage({ failureReason: 'partial-recipient' }), /rascunho automático ficou bloqueado/);
+  });
+
+  it('requests a validated PDF only from the authenticated server route', async () => {
+    let request;
+    const pdf = await fetchAuthorizedOrderPdf({
+      orderId: 'order-demo-1',
+      idToken: FAKE_ID_TOKEN,
+      fetchImpl: async (url, options) => {
+        request = { url, options };
+        return new Response(FAKE_PDF, { status: 200, headers: { 'Content-Type': 'application/pdf' } });
+      },
+    });
+    assert.equal(request.url, '/api/email/pdf');
+    assert.equal(request.options.method, 'POST');
+    assert.equal(request.options.headers.Authorization, `Bearer ${FAKE_ID_TOKEN}`);
+    assert.deepEqual(JSON.parse(request.options.body), { orderId: 'order-demo-1' });
+    assert.deepEqual(Buffer.from(await pdf.arrayBuffer()), FAKE_PDF);
+    await assert.rejects(() => fetchAuthorizedOrderPdf({
+      orderId: 'order-demo-1',
+      idToken: FAKE_ID_TOKEN,
+      fetchImpl: async () => Response.json({ error: 'Pedido não autorizado.' }, { status: 403 }),
+    }), /Pedido não autorizado/);
   });
 });
 
@@ -409,14 +458,39 @@ describe('server-side request validation and authorization', () => {
     }
   });
 
-  it('requires edit permission and ownership or authorized all-order access', () => {
+  it('requires edit permission and ownership or tenant-admin authority to send', () => {
     const ownOrder = { createdByUserId: FAKE_UID };
     assert.equal(canSendOrderEmail({ role: 'Vendedor', permissoes: { criarPedidos: false, editarPedidos: false, verTodasVendas: false } }, ownOrder, FAKE_UID), false);
     assert.equal(canSendOrderEmail({ role: 'Vendedor', permissoes: { criarPedidos: true, editarPedidos: false, verTodasVendas: false } }, ownOrder, FAKE_UID), false);
     assert.equal(canSendOrderEmail({ role: 'Vendedor', permissoes: { criarPedidos: false, editarPedidos: true, verTodasVendas: false } }, ownOrder, FAKE_UID), true);
-    assert.equal(canSendOrderEmail({ role: 'Vendedor', permissoes: { criarPedidos: true, verTodasVendas: false } }, { createdByUserId: 'someone-else' }, FAKE_UID), false);
-    assert.equal(canSendOrderEmail({ role: 'Representante', permissoes: { criarPedidos: true } }, { createdByUserId: 'someone-else' }, FAKE_UID), true);
+    assert.equal(canSendOrderEmail({ role: 'Vendedor', permissoes: { criarPedidos: true, verTodasVendas: true } }, { createdByUserId: 'someone-else' }, FAKE_UID), false);
+    assert.equal(canSendOrderEmail({ role: 'Representante', permissoes: { criarPedidos: true } }, { createdByUserId: 'someone-else' }, FAKE_UID), false);
+    assert.equal(canSendOrderEmail({ role: 'Administrador' }, { createdByUserId: 'someone-else' }, FAKE_UID), true);
     assert.equal(canSendOrderEmail({ role: 'Unknown', permissoes: { criarPedidos: true } }, ownOrder, FAKE_UID), false);
+  });
+
+  it('allows a read-only order owner to download the PDF but still denies sending', () => {
+    const profile = { role: 'Vendedor', permissoes: { editarPedidos: false, verTodasVendas: false } };
+    const ownOrder = { createdByUserId: FAKE_UID };
+    const anotherOrder = { createdByUserId: 'another-user' };
+    assert.equal(canReadOrderPdf(profile, ownOrder, FAKE_UID), true);
+    assert.equal(canReadOrderPdf(profile, anotherOrder, FAKE_UID), false);
+    assert.equal(canReadOrderPdf({ ...profile, permissoes: { verTodasVendas: true } }, anotherOrder, FAKE_UID), true);
+    assert.equal(canSendOrderEmail(profile, ownOrder, FAKE_UID), false);
+  });
+
+  it('does not send another user order with read-all permission alone', async () => {
+    const documents = makeDocuments();
+    documents.usuarios[FAKE_UID].role = 'Representante';
+    documents.usuarios[FAKE_UID].permissoes = { editarPedidos: true, verTodasVendas: true };
+    documents.pedidos['order-demo-1'].createdByUserId = 'another-user';
+    let sendCount = 0;
+    const response = await invoke(makeHandler({
+      documents,
+      sendMail: async () => { sendCount += 1; return { accepted: ['client@example.test'], rejected: [] }; },
+    }));
+    assert.equal(response.statusCode, 403);
+    assert.equal(sendCount, 0);
   });
 
   it('rejects a cross-tenant order or linked client before sending', async () => {
@@ -457,9 +531,23 @@ describe('server-side request validation and authorization', () => {
     assert.equal(unauthorized.statusCode, 401);
   });
 
+  it('uses read authorization for the PDF route without granting send permission', async () => {
+    const documents = makeDocuments();
+    documents.usuarios[FAKE_UID].role = 'Vendedor';
+    documents.usuarios[FAKE_UID].permissoes = { verTodasVendas: false, editarPedidos: false };
+    const handler = createOrderEmailPdfHandler({
+      verifyIdToken: async () => ({ uid: FAKE_UID, email: FAKE_EMAIL, emailVerified: true }),
+      getDocument: async (collection, id) => documents[collection]?.[id] || null,
+      generatePdf: async () => FAKE_PDF,
+    });
+    const response = await invokePdf(handler);
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.bytes, FAKE_PDF);
+  });
+
   it('derives recipients from linked records for each existing recipient option', async () => {
     const sent = [];
-    const handler = makeHandler({ sendMail: async (message) => sent.push(message) });
+    const handler = makeHandler({ sendMail: async (message) => { sent.push(message); return { accepted: message.to, rejected: [] }; } });
     for (const [recipientType, expected] of [
       ['cliente', ['client@example.test']],
       ['fornecedor', ['factory@example.test']],
@@ -471,6 +559,27 @@ describe('server-side request validation and authorization', () => {
       assert.deepEqual(sent.at(-1).from, { name: 'Empresa Fictícia', address: 'sender@example.test' });
       assert.equal(sent.at(-1).attachments[0].content.toString(), FAKE_PDF.toString());
     }
+  });
+
+  it('does not report partial SMTP acceptance as success and keeps the attempt idempotent', async () => {
+    const store = makeMemoryControlStore();
+    let sendCount = 0;
+    const handler = makeHandler({
+      reserveEmailSend: store.claim,
+      sendMail: async () => {
+        sendCount += 1;
+        return { accepted: ['client@example.test'], rejected: ['factory@example.test'] };
+      },
+    });
+    const partial = await invoke(handler, makeRequestBody({ recipientType: 'ambos' }));
+    assert.equal(partial.statusCode, 502);
+    assert.equal(partial.body.failureReason, 'partial-recipient');
+    assert.equal(partial.body.acceptedCount, 1);
+    assert.equal(partial.body.rejectedCount, 1);
+    assert.doesNotMatch(JSON.stringify(partial.body), /client@example\.test|factory@example\.test/);
+    const retry = await invoke(handler, makeRequestBody({ recipientType: 'ambos' }));
+    assert.equal(retry.statusCode, 409);
+    assert.equal(sendCount, 1);
   });
 
   it('does not fall back to global Gmail variables when tenant variables are absent', async () => {
@@ -537,11 +646,21 @@ describe('server-side request validation and authorization', () => {
 });
 
 describe('persistent rate limit and idempotency contract', () => {
+  it('keeps idempotency control records separate when the same user changes tenant', async () => {
+    const store = makeMemoryControlStore();
+    const input = { uid: FAKE_UID, token: FAKE_ID_TOKEN, idempotencyHash: 'a'.repeat(64) };
+    assert.equal((await store.claim({ ...input, tenantId: 'emp-42' })).status, 'reserved');
+    assert.equal((await store.claim({ ...input, tenantId: 'emp-43' })).status, 'reserved');
+    assert.equal((await store.claim({ ...input, tenantId: 'emp-42' })).status, 'duplicate');
+    assert.equal(store.snapshot(FAKE_UID, 'emp-42').data.empresaRepresentacaoId, 'emp-42');
+    assert.equal(store.snapshot(FAKE_UID, 'emp-43').data.empresaRepresentacaoId, 'emp-43');
+  });
+
   it('deduplicates an unchanged order send across handler instances, even after sent metadata changes', async () => {
     const store = makeMemoryControlStore();
     const sent = [];
     const documents = makeDocuments();
-    const makeInstance = () => makeHandler({ documents, reserveEmailSend: store.claim, sendMail: async (message) => sent.push(message) });
+    const makeInstance = () => makeHandler({ documents, reserveEmailSend: store.claim, sendMail: async (message) => { sent.push(message); return { accepted: message.to, rejected: [] }; } });
     const instanceA = makeInstance();
     const instanceB = makeInstance();
     const first = await invoke(instanceA, makeRequestBody());
@@ -626,7 +745,11 @@ describe('Firebase REST adapters', () => {
 
 describe('SMTP simulation with Nodemailer', () => {
   let simulator;
-  after(async () => { if (simulator) await simulator.close(); });
+  let partialSimulator;
+  after(async () => {
+    if (simulator) await simulator.close();
+    if (partialSimulator) await partialSimulator.close();
+  });
 
   it('sends a tenant-derived message and PDF only to the local SMTP simulator', async () => {
     simulator = await createFakeSmtpServer();
@@ -647,7 +770,11 @@ describe('SMTP simulation with Nodemailer', () => {
     const handler = makeHandler({
       environment,
       assertSendTransportReady: () => resolveOrderEmailTransport(environment),
-      sendMail: async (...args) => { sent.push(await sendMail(...args)); },
+      sendMail: async (...args) => {
+        const result = await sendMail(...args);
+        sent.push(result);
+        return result;
+      },
     });
     const response = await invoke(handler, makeRequestBody({ recipientType: 'ambos' }));
     assert.equal(response.statusCode, 200);
@@ -657,5 +784,38 @@ describe('SMTP simulation with Nodemailer', () => {
     assert.match(simulator.receivedMessages[0], /factory@example\.test/);
     assert.match(simulator.receivedMessages[0], /application\/pdf/);
     assert.match(simulator.receivedMessages[0], /Pedido_DEMO-001\.pdf/);
+  });
+
+  it('reports partial SMTP acceptance and blocks automatic retry', async () => {
+    partialSimulator = await createFakeSmtpServer({ rejectRecipient: 'factory@example.test' });
+    const environment = {
+      NODE_ENV: 'test',
+      VITE_USE_FIREBASE_EMULATORS: 'true',
+      VERCEL: '',
+      REPRESENTAPRO_SMTP_SIMULATOR: 'true',
+      REPRESENTAPRO_SMTP_SIMULATOR_PORT: String(partialSimulator.port),
+      EMAIL_GMAIL_USER_EMP_42: 'sender@example.test',
+      EMAIL_GMAIL_PASS_EMP_42: 'fake-only',
+    };
+    const sendMail = createOrderEmailSendMail({
+      environment,
+      createTransport: (options) => nodemailer.createTransport(options),
+    });
+    const store = makeMemoryControlStore();
+    const handler = makeHandler({
+      environment,
+      reserveEmailSend: store.claim,
+      assertSendTransportReady: () => resolveOrderEmailTransport(environment),
+      sendMail,
+    });
+    const response = await invoke(handler, makeRequestBody({ recipientType: 'ambos' }));
+    assert.equal(response.statusCode, 502);
+    assert.equal(response.body.failureReason, 'partial-recipient');
+    assert.equal(response.body.acceptedCount, 1);
+    assert.equal(response.body.rejectedCount, 1);
+    assert.equal(partialSimulator.receivedMessages.length, 1);
+    const retry = await invoke(handler, makeRequestBody({ recipientType: 'ambos' }));
+    assert.equal(retry.statusCode, 409);
+    assert.equal(partialSimulator.receivedMessages.length, 1);
   });
 });
