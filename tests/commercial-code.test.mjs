@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  COMMERCIAL_CREATE_OFFLINE_MESSAGE,
+  COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE,
+  createCommercialRecordId,
   formatCepInput,
   formatCommercialCode,
   fingerprintCommercialRecord,
   getNextCommercialSequence,
   hasValidCep,
   nextCommercialCode,
+  resolveCommercialCodeTenant,
 } from '../src/commercialCodeLogic.mjs';
 
 describe('tenant-scoped commercial codes and CEP input', () => {
@@ -43,6 +47,34 @@ describe('tenant-scoped commercial codes and CEP input', () => {
   it('rejects an unscoped sequence and invalid codes', () => {
     assert.throws(() => getNextCommercialSequence([], 'all'), /Selecione uma empresa/);
     assert.throws(() => formatCommercialCode(0), /inteiro positivo/);
+  });
+
+  it('requires a specific company for system-admin creates in the all-companies view', () => {
+    assert.throws(() => resolveCommercialCodeTenant({
+      systemAdmin: true,
+      activeEmpresaId: 'all',
+      userEmpresaId: 'tenant-a',
+    }), /Selecione uma empresa específica/);
+    assert.equal(resolveCommercialCodeTenant({
+      systemAdmin: true,
+      activeEmpresaId: 'tenant-b',
+      userEmpresaId: 'tenant-a',
+    }), 'tenant-b');
+    assert.equal(resolveCommercialCodeTenant({
+      systemAdmin: false,
+      activeEmpresaId: 'all',
+      userEmpresaId: 'tenant-a',
+    }), 'tenant-a');
+  });
+
+  it('uses valid stable record IDs and exposes the offline-create message', () => {
+    const clientId = createCommercialRecordId('clientes');
+    const representedId = createCommercialRecordId('representadas');
+    assert.match(clientId, /^cli-[A-Za-z0-9_-]+$/);
+    assert.match(representedId, /^rep-[A-Za-z0-9_-]+$/);
+    assert.notEqual(clientId, representedId);
+    assert.equal(COMMERCIAL_CREATE_OFFLINE_MESSAGE, 'É necessário estar conectado para cadastrar.');
+    assert.match(COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE, /preparada pela administração/);
   });
 
   it('creates a stable SHA-256 fingerprint without storing the customer payload', async () => {

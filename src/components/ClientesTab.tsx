@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Cliente, Pedido, Representada } from '../types';
 import { formatarCNPJ, formatarCPF, formatarDocumento, formatarMoeda, formatarTelefone, consultarCNPJ, getUserPermissions } from '../utils';
 import { 
@@ -23,7 +23,7 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { matchesSearch } from '../productCatalogLogic.mjs';
 import { buildClientPdfRows, scopeRecordsForSelectedCompany } from '../catalogExportLogic.mjs';
-import { formatCepInput, hasValidCep } from '../commercialCodeLogic.mjs';
+import { COMMERCIAL_CREATE_OFFLINE_MESSAGE, COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE, createCommercialRecordId, formatCepInput, hasValidCep } from '../commercialCodeLogic.mjs';
 
 interface ClientesTabProps {
   clientes: Cliente[];
@@ -53,6 +53,7 @@ export default function ClientesTab({
   const [isSearchingCnpj, setIsSearchingCnpj] = useState(false);
   const [selectedClientHistory, setSelectedClientHistory] = useState<Cliente | null>(null);
   const [isSavingCliente, setIsSavingCliente] = useState(false);
+  const pendingCreateId = useRef<string | null>(null);
 
   const [form, setForm] = useState<Partial<Cliente>>({
     tipoPessoa: 'PJ',
@@ -88,6 +89,7 @@ export default function ClientesTab({
     });
     setEditingId(null);
     setValidationError(null);
+    pendingCreateId.current = null;
   };
 
   const handleEditClick = (cli: Cliente) => {
@@ -138,6 +140,10 @@ export default function ClientesTab({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSavingCliente) return;
+    if (!editingId && typeof navigator !== 'undefined' && !navigator.onLine) {
+      setValidationError(COMMERCIAL_CREATE_OFFLINE_MESSAGE);
+      return;
+    }
 
     const isPF = form.tipoPessoa === 'PF';
     const nomeFantasia = form.nomeFantasia?.trim() || '';
@@ -176,8 +182,10 @@ export default function ClientesTab({
       return;
     }
 
+    const recordId = editingId || pendingCreateId.current || createCommercialRecordId('clientes');
+    if (!editingId) pendingCreateId.current = recordId;
     const finalForm: Cliente = {
-      id: editingId || `cli-${Date.now()}`,
+      id: recordId,
       codigoComercial: form.codigoComercial,
       tipoPessoa: isPF ? 'PF' : 'PJ',
       nomeFantasia: nomeFantasia || razaoSocial,
@@ -200,8 +208,17 @@ export default function ClientesTab({
       else await onAdd(finalForm);
       resetForm();
       setIsFormExpanded(false);
-    } catch {
-      setValidationError('Não foi possível salvar o cliente. Seus dados foram mantidos; verifique a conexão e a permissão e tente novamente.');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      setValidationError(message.includes(COMMERCIAL_CREATE_OFFLINE_MESSAGE)
+        ? COMMERCIAL_CREATE_OFFLINE_MESSAGE
+        : message.includes(COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE)
+          ? COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE
+        : message.startsWith('Selecione uma empresa específica') || message.includes('empresa autorizada')
+          ? message
+        : message.includes('solicitação diferente')
+          ? 'Já existe uma tentativa deste cadastro com outros dados. Seus dados foram mantidos; reconecte-se e confira a lista antes de iniciar outro cadastro.'
+          : 'Não foi possível salvar o cliente. Seus dados foram mantidos; verifique a conexão e a permissão e tente novamente.');
     } finally {
       setIsSavingCliente(false);
     }

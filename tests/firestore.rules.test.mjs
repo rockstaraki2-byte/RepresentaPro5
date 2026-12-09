@@ -149,6 +149,41 @@ async function createCommercialRecord(db, collectionName, record) {
   throw new Error('Unable to reserve test commercial code.');
 }
 
+async function attemptCommercialAllocation(db, collectionName, record, sequenceNumber, codigoComercial) {
+  const tenantId = record.empresaRepresentacaoId;
+  const sequenceRef = doc(db, 'codigoComercialCounters', tenantId, 'tipos', collectionName);
+  const requestRef = doc(db, 'codigoComercialRequests', tenantId, 'tipos', collectionName, 'requests', record.id);
+  const claimRef = doc(db, 'codigoComercialClaims', tenantId, 'tipos', collectionName, 'codigos', codigoComercial);
+  const recordRef = doc(db, collectionName, record.id);
+  return runTransaction(db, async (transaction) => {
+    await transaction.get(requestRef);
+    await transaction.get(sequenceRef);
+    await transaction.get(claimRef);
+    transaction.set(requestRef, {
+      empresaRepresentacaoId: tenantId,
+      tipoCadastro: collectionName,
+      codigoComercial,
+      registroId: record.id,
+      payloadFingerprint: 'c'.repeat(64),
+    });
+    transaction.set(claimRef, {
+      empresaRepresentacaoId: tenantId,
+      tipoCadastro: collectionName,
+      codigoComercial,
+      registroId: record.id,
+    });
+    transaction.set(sequenceRef, {
+      empresaRepresentacaoId: tenantId,
+      tipoCadastro: collectionName,
+      ultimoNumero: sequenceNumber,
+      codigoComercial,
+      registroId: record.id,
+    });
+    transaction.set(recordRef, { ...record, codigoComercial });
+    return { ...record, codigoComercial };
+  });
+}
+
 before(async () => {
   const rules = await readFile(new URL('../firestore.rules', import.meta.url), 'utf8');
   environment = await initializeTestEnvironment({
@@ -274,12 +309,48 @@ test('allocates independent sequential commercial codes and binds each allocatio
   assert.equal(otherTenantClient.codigoComercial, '000001');
   const retriedClient = await assertSucceeds(createCommercialRecord(adminA, 'clientes', client('sequence-client-1', 'tenant-a')));
   assert.equal(retriedClient.codigoComercial, clientOne.codigoComercial);
+  assert.equal(retriedClient.id, clientOne.id);
+  const retrySnapshot = await assertSucceeds(getDoc(doc(adminA, 'clientes', 'sequence-client-1')));
+  assert.equal(retrySnapshot.data().codigoComercial, clientOne.codigoComercial);
   const concurrentClients = await Promise.all(Array.from({ length: 4 }, (_, index) =>
     assertSucceeds(createCommercialRecord(adminA, 'clientes', client(`parallel-client-${index}`, 'tenant-a')))));
   assert.equal(new Set(concurrentClients.map((record) => record.codigoComercial)).size, 4);
   assert.deepEqual(concurrentClients.map((record) => record.codigoComercial).sort(), [
     '000003', '000004', '000005', '000006',
   ]);
+
+  await assertFails(attemptCommercialAllocation(
+    adminA,
+    'clientes',
+    client('sequence-code-mismatch', 'tenant-a'),
+    7,
+    '000008',
+  ));
+  await assertFails(attemptCommercialAllocation(
+    adminA,
+    'clientes',
+    client('sequence-skip', 'tenant-a'),
+    8,
+    '000008',
+  ));
+
+  const systemAdminDb = environment.authenticatedContext('system-admin-uid', {
+    email: 'rockstaraki2@gmail.com', email_verified: true,
+  }).firestore();
+  await assertFails(attemptCommercialAllocation(
+    systemAdminDb,
+    'clientes',
+    client('initial-sequence-code-mismatch', 'tenant-new'),
+    1,
+    '000002',
+  ));
+  await assertFails(attemptCommercialAllocation(
+    systemAdminDb,
+    'clientes',
+    client('initial-sequence-arbitrary-seed', 'tenant-new'),
+    7,
+    '000007',
+  ));
 
   await assertFails(setDoc(doc(adminA, 'clientes', 'duplicate-commercial-code'), {
     ...client('duplicate-commercial-code', 'tenant-a'),

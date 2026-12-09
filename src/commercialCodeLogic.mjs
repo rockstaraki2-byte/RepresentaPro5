@@ -1,4 +1,21 @@
 export const COMMERCIAL_CODE_MIN_LENGTH = 6;
+export const COMMERCIAL_CREATE_OFFLINE_MESSAGE = 'É necessário estar conectado para cadastrar.';
+export const COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE = 'A sequência comercial desta empresa precisa ser preparada pela administração antes de novos cadastros.';
+
+export function resolveCommercialCodeTenant({ systemAdmin, activeEmpresaId, userEmpresaId }) {
+  const tenantId = systemAdmin ? activeEmpresaId : (userEmpresaId || activeEmpresaId);
+  if (!tenantId || tenantId === 'all') {
+    throw new Error('Selecione uma empresa específica antes de cadastrar.');
+  }
+  return tenantId;
+}
+
+export function createCommercialRecordId(collectionName) {
+  const prefix = collectionName === 'representadas' ? 'rep' : 'cli';
+  const randomPart = globalThis.crypto?.randomUUID?.()
+    || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `${prefix}-${randomPart}`;
+}
 
 function explicitSequence(value) {
   const text = value === undefined || value === null ? '' : String(value).trim();

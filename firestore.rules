@@ -306,6 +306,24 @@ service cloud.firestore {
             && (data.cep == '' || data.cep.matches('^[0-9]{5}-?[0-9]{3}$'))));
     }
 
+    function expectedCommercialCode(sequence) {
+      let digits = string(sequence);
+      return digits.size() >= 6 ? digits
+        : digits.size() == 5 ? '0' + digits
+          : digits.size() == 4 ? '00' + digits
+            : digits.size() == 3 ? '000' + digits
+              : digits.size() == 2 ? '0000' + digits
+                : '00000' + digits;
+    }
+
+    function commercialSequenceMatchesCode(data) {
+      return data.ultimoNumero is int
+        && data.ultimoNumero > 0
+        && data.ultimoNumero < 9007199254740991
+        && data.codigoComercial is string
+        && data.codigoComercial == expectedCommercialCode(data.ultimoNumero);
+    }
+
     function canAllocateCommercialCode(tenantId, tipoCadastro) {
       return (tipoCadastro == 'clientes' || tipoCadastro == 'representadas')
         && (isSystemAdmin()
@@ -624,9 +642,13 @@ service cloud.firestore {
         && request.resource.data.empresaRepresentacaoId == tenantId
         && request.resource.data.tipoCadastro == tipoCadastro
         && request.resource.data.ultimoNumero is int
-        && request.resource.data.ultimoNumero > 0
+        // The first client-side allocation cannot choose an arbitrary seed.
+        // Existing legacy sequences must be provisioned by the trusted admin
+        // migration before this counter is created.
+        && request.resource.data.ultimoNumero == 1
         && request.resource.data.codigoComercial is string
         && request.resource.data.codigoComercial.matches('^[0-9]{6,}$')
+        && commercialSequenceMatchesCode(request.resource.data)
         && validId(request.resource.data.registroId)
         && commercialCounterMatchesRecord(request.resource.data, tenantId, tipoCadastro);
       allow update: if canAllocateCommercialCode(tenantId, tipoCadastro)
@@ -645,6 +667,7 @@ service cloud.firestore {
         && request.resource.data.ultimoNumero == resource.data.ultimoNumero + 1
         && request.resource.data.codigoComercial is string
         && request.resource.data.codigoComercial.matches('^[0-9]{6,}$')
+        && commercialSequenceMatchesCode(request.resource.data)
         && validId(request.resource.data.registroId)
         && commercialCounterMatchesRecord(request.resource.data, tenantId, tipoCadastro);
       allow delete: if false;

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Representada, Pedido } from '../types';
 import { formatarCNPJ, formatarMoeda, formatarTelefone, consultarCNPJ, getUserPermissions } from '../utils';
 import { 
@@ -28,7 +28,7 @@ import CatalogViewerModal from './CatalogViewerModal';
 import { savePdfToIndexedDB, getPdfFromIndexedDB } from '../lib/pdfStorage';
 import { matchesSearch } from '../productCatalogLogic.mjs';
 import { buildRepresentadaPdfRows, scopeRecordsForSelectedCompany } from '../catalogExportLogic.mjs';
-import { formatCepInput, hasValidCep } from '../commercialCodeLogic.mjs';
+import { COMMERCIAL_CREATE_OFFLINE_MESSAGE, COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE, createCommercialRecordId, formatCepInput, hasValidCep } from '../commercialCodeLogic.mjs';
 
 interface RepresentadasTabProps {
   representadas: Representada[];
@@ -56,6 +56,7 @@ export default function RepresentadasTab({
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCatalogViewer, setActiveCatalogViewer] = useState<{ url: string; title: string; filename?: string } | null>(null);
   const [isSavingRepresentada, setIsSavingRepresentada] = useState(false);
+  const pendingCreateId = useRef<string | null>(null);
   
   const [form, setForm] = useState<Partial<Representada>>({
     nomeFantasia: '',
@@ -91,6 +92,7 @@ export default function RepresentadasTab({
     });
     setEditingId(null);
     setValidationError(null);
+    pendingCreateId.current = null;
   };
 
   const representadasFiltradas = representadas.filter((rep) =>
@@ -198,6 +200,10 @@ export default function RepresentadasTab({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSavingRepresentada) return;
+    if (!editingId && typeof navigator !== 'undefined' && !navigator.onLine) {
+      setValidationError(COMMERCIAL_CREATE_OFFLINE_MESSAGE);
+      return;
+    }
 
     const nomeFantasia = form.nomeFantasia?.trim() || '';
     const razaoSocial = form.razaoSocial?.trim() || '';
@@ -224,8 +230,10 @@ export default function RepresentadasTab({
       return;
     }
 
+    const recordId = editingId || pendingCreateId.current || createCommercialRecordId('representadas');
+    if (!editingId) pendingCreateId.current = recordId;
     const finalForm: Representada = {
-      id: editingId || `rep-${Date.now()}`,
+      id: recordId,
       codigoComercial: form.codigoComercial,
       nomeFantasia: nomeFantasia || razaoSocial,
       razaoSocial: razaoSocial || nomeFantasia,
@@ -258,7 +266,16 @@ export default function RepresentadasTab({
       setIsFormExpanded(false); // Collapsed on success
     } catch (error) {
       console.error('Não foi possível salvar a representada.', error);
-      setValidationError('Não foi possível salvar a representada. Seus dados foram mantidos; verifique sua conexão e permissão e tente novamente.');
+      const message = error instanceof Error ? error.message : '';
+      setValidationError(message.includes(COMMERCIAL_CREATE_OFFLINE_MESSAGE)
+        ? COMMERCIAL_CREATE_OFFLINE_MESSAGE
+        : message.includes(COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE)
+          ? COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE
+        : message.startsWith('Selecione uma empresa específica') || message.includes('empresa autorizada')
+          ? message
+        : message.includes('solicitação diferente')
+          ? 'Já existe uma tentativa deste cadastro com outros dados. Seus dados foram mantidos; reconecte-se e confira a lista antes de iniciar outro cadastro.'
+          : 'Não foi possível salvar a representada. Seus dados foram mantidos; verifique sua conexão e permissão e tente novamente.');
     } finally {
       setIsSavingRepresentada(false);
     }

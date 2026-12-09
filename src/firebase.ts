@@ -37,7 +37,13 @@ import type {
   CommissionRule,
 } from './types';
 import { prepareLeadForCreate } from './leadFirestorePayload';
-import { fingerprintCommercialRecord, formatCommercialCode, getNextCommercialSequence } from './commercialCodeLogic.mjs';
+import {
+  COMMERCIAL_CREATE_OFFLINE_MESSAGE,
+  COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE,
+  fingerprintCommercialRecord,
+  formatCommercialCode,
+  getNextCommercialSequence,
+} from './commercialCodeLogic.mjs';
 import {
   createProductWithClaims as createProductWithClaimsLogic,
   updateProductWithClaims as updateProductWithClaimsLogic,
@@ -318,6 +324,7 @@ async function createWithCommercialCode<T extends Cliente | Representada>(
   collectionName: CommercialCodeCollection,
   record: T,
 ): Promise<T> {
+  if (isBrowserOffline()) throw new Error(COMMERCIAL_CREATE_OFFLINE_MESSAGE);
   const tenantId = record.empresaRepresentacaoId;
   if (!tenantId || tenantId === 'all') {
     throw new Error('Selecione uma empresa válida para gerar o código comercial.');
@@ -330,8 +337,9 @@ async function createWithCommercialCode<T extends Cliente | Representada>(
     const initialCounter = await getDoc(counterRef);
     let legacyHighestSequence = 0;
     if (!initialCounter.exists()) {
-      // Seed once from explicit legacy business codes. The tenant-filtered query
-      // is not repeated after this per-company/type counter is created.
+      // New sequences may start at one only when no explicit legacy business
+      // code exists. Historical numeric codes need an administrator-prepared
+      // counter; client rules reject any arbitrary initial seed.
       const existingRecords = await getDocs(query(
         collection(db, collectionName),
         where('empresaRepresentacaoId', '==', tenantId),
@@ -340,6 +348,9 @@ async function createWithCommercialCode<T extends Cliente | Representada>(
         existingRecords.docs.map((snapshot) => snapshot.data()),
         tenantId,
       ) - 1;
+      if (legacyHighestSequence > 0) {
+        throw new Error(COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE);
+      }
     }
     const normalizedRecord = removeUndefinedFields(record);
     const payloadFingerprint = await fingerprintCommercialRecord(normalizedRecord);
@@ -422,6 +433,15 @@ async function createWithCommercialCode<T extends Cliente | Representada>(
     }
     throw new Error('Não foi possível reservar um código comercial após várias tentativas. Tente novamente.');
   } catch (error) {
+    const errorCode = error instanceof Error && 'code' in error
+      ? String((error as Error & { code?: unknown }).code || '')
+      : '';
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    if (isBrowserOffline()
+      || ['unavailable', 'deadline-exceeded', 'network-request-failed'].includes(errorCode)
+      || /client is offline|network|timed out|deadline exceeded|could not reach/i.test(errorMessage)) {
+      throw new Error(COMMERCIAL_CREATE_OFFLINE_MESSAGE);
+    }
     handleFirestoreError(error, OperationType.CREATE, `${collectionName}/${tenantId}`);
   }
 }
