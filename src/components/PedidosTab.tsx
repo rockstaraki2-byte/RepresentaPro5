@@ -11,6 +11,7 @@ import type { OrderTextDraft } from '../orderTextDraft';
 import { buildOrderItemFromProduct, findEquivalentCatalogProduct, getCatalogSearchMatches, matchesSearch, suggestCatalogProductCode } from '../productCatalogLogic.mjs';
 import { buildOrderFreightFields, calculateOrderFreightValue, calculateOrderTotal, formatOrderFreightCopyText, getOrderFreightInputValue, getOrderFreightModeLabel, type OrderFreightOption } from '../orderFreightLogic';
 import { shouldShowRepresentadaEmailInOrderCopy } from '../orderCopyLogic';
+import { buildOrderCubageFields, calculateOrderCubage, formatVolumeM3, parseBrazilianDecimal } from '../orderCubageLogic.mjs';
 
 const normalizeSearchText = (value: string) =>
   value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
@@ -212,6 +213,11 @@ export default function PedidosTab({
   const [percentualFrete, setPercentualFrete] = useState<number | ''>('');
   const [valorFreteInput, setValorFreteInput] = useState<number | ''>('');
   const [freteSomarNoTotal, setFreteSomarNoTotal] = useState<boolean>(true);
+  const [cubagemModo, setCubagemModo] = useState<'' | 'manual' | 'calculado'>('');
+  const [volumeCubagemInput, setVolumeCubagemInput] = useState('');
+  const [cubagemNeedsRecalculation, setCubagemNeedsRecalculation] = useState(false);
+  const [cubagemError, setCubagemError] = useState('');
+  const [cubagemMessage, setCubagemMessage] = useState('');
 
   // Item form states
   const [selectedProdutoId, setSelectedProdutoId] = useState('');
@@ -226,6 +232,14 @@ export default function PedidosTab({
   const [isCreatingOrderProduct, setIsCreatingOrderProduct] = useState(false);
   const [orderProductCreateError, setOrderProductCreateError] = useState('');
   const [newOrderProductDraft, setNewOrderProductDraft] = useState<NewOrderProductDraft | null>(null);
+
+  const markCubageStaleAfterItemChange = () => {
+    if (cubagemModo === 'calculado') {
+      setCubagemNeedsRecalculation(true);
+      setCubagemMessage('Os itens mudaram desde o último cálculo. Recalcule para atualizar o volume salvo.');
+      setCubagemError('');
+    }
+  };
 
   // Recommendations logic based on client + represented purchase history
   const recomendacoes = useMemo(() => {
@@ -488,6 +502,7 @@ export default function PedidosTab({
     setTipoFaturamento(matchedClient?.tipoFaturamento || 'Nf 100%');
     setComissaoPercentual(matchedRepresented?.comissaoPadrao ?? 5);
     setStatus('Rascunho');
+    markCubageStaleAfterItemChange();
     setItens(parsedOrderTextDraft.itens.map((item, index) => {
       const product = matchedProducts[index];
       const price = item.precoUnitario ?? product?.precoVenda ?? 0;
@@ -553,6 +568,7 @@ export default function PedidosTab({
     }
 
     if (editingItemId) {
+      markCubageStaleAfterItemChange();
       setItens(itens.map(it => it.id === editingItemId ? {
         ...it,
         produtoId: selectedProdutoId || it.produtoId,
@@ -565,6 +581,7 @@ export default function PedidosTab({
         totalItem: qty * itemPreco
       } : it));
     } else {
+      markCubageStaleAfterItemChange();
       const novoItem: OrderItem = {
         id: `item-${Date.now()}-${Math.random().toString(36).substring(5)}`,
         produtoId: selectedProdutoId || undefined,
@@ -663,6 +680,7 @@ export default function PedidosTab({
         preco: price,
       }, itemId);
 
+      markCubageStaleAfterItemChange();
       setItens((current) => {
         if (editingItemId && current.some((item) => item.id === editingItemId)) {
           return current.map((item) => item.id === editingItemId ? orderItem : item);
@@ -701,6 +719,7 @@ export default function PedidosTab({
   };
 
   const handleRemoveItem = (id: string) => {
+    markCubageStaleAfterItemChange();
     setItens(itens.filter(it => it.id !== id));
   };
 
@@ -729,6 +748,11 @@ export default function PedidosTab({
     setPercentualFrete('');
     setValorFreteInput('');
     setFreteSomarNoTotal(true);
+    setCubagemModo('');
+    setVolumeCubagemInput('');
+    setCubagemNeedsRecalculation(false);
+    setCubagemError('');
+    setCubagemMessage('');
     setValidationError(null);
     setIsFormOpen(false);
   };
@@ -752,6 +776,11 @@ export default function PedidosTab({
     setPercentualFrete(p.percentualFrete !== undefined ? p.percentualFrete : '');
     setValorFreteInput(getOrderFreightInputValue(p));
     setFreteSomarNoTotal(p.freteSomarNoTotal !== undefined ? p.freteSomarNoTotal : true);
+    setCubagemModo(p.cubagemModo || '');
+    setVolumeCubagemInput(p.volumeTotalM3 !== undefined ? String(p.volumeTotalM3).replace('.', ',') : '');
+    setCubagemNeedsRecalculation(false);
+    setCubagemError('');
+    setCubagemMessage(p.volumeTotalM3 !== undefined ? 'Volume salvo do pedido. Ele não muda com alterações no catálogo até um recálculo explícito.' : '');
     setValidationError(null);
     setIsFormOpen(true);
   };
@@ -804,6 +833,10 @@ export default function PedidosTab({
     return formatOrderFreightCopyText(p, formatarMoeda);
   };
 
+  const getOrderCubageText = (p: Pedido) => p.volumeTotalM3 !== undefined && Number.isFinite(p.volumeTotalM3)
+    ? `${formatVolumeM3(p.volumeTotalM3)} m³`
+    : '';
+
   const handleOpenEmailModal = (p: Pedido) => {
     const cli = clientes.find(c => c.id === p.clienteId);
     const rep = representadas.find(r => r.id === p.representadaId);
@@ -811,12 +844,13 @@ export default function PedidosTab({
     const itemsList = buildOrderCopyItemsText(p.itens);
     const fatType = p.tipoFaturamento || cli?.tipoFaturamento || 'Nota Fiscal';
     const freteTxt = getOrderFreightText(p);
+    const cubageLine = getOrderCubageText(p) ? `\nVolume total: ${getOrderCubageText(p)}` : '';
     
     setEmailPedido(p);
     setRecipientType('cliente');
     setEmailRecipient(cli?.email || '');
     setEmailSubject(`Pedido de Venda #${p.numeroPedido} - ${rep?.nomeFantasia || 'Representada'}`);
-    setEmailBody(`Prezado(a) ${cli?.contato || 'Cliente'},\n\nSegue a cópia digital do Pedido de Venda #${p.numeroPedido}.\n\nTipo de Faturamento: ${fatType === 'Notinha' ? 'Notinha (Sem NF)' : 'Nota Fiscal'}\nFrete: ${freteTxt}\nStatus: ${p.status}\n\n*Itens do Pedido:*\n${itemsList}\n\nResumo Financeiro:\nSubtotal Produtos: ${formatarMoeda(p.valorSubtotal || p.valorTotal)}\nValor Total: ${formatarMoeda(p.valorTotal)}\n\nQualquer dúvida, estamos à disposição.\n\nAtenciosamente,\nRepresentação Comercial`);
+    setEmailBody(`Prezado(a) ${cli?.contato || 'Cliente'},\n\nSegue a cópia digital do Pedido de Venda #${p.numeroPedido}.\n\nTipo de Faturamento: ${fatType === 'Notinha' ? 'Notinha (Sem NF)' : 'Nota Fiscal'}\nFrete: ${freteTxt}${cubageLine}\nStatus: ${p.status}\n\n*Itens do Pedido:*\n${itemsList}\n\nResumo Financeiro:\nSubtotal Produtos: ${formatarMoeda(p.valorSubtotal || p.valorTotal)}\nValor Total: ${formatarMoeda(p.valorTotal)}\n\nQualquer dúvida, estamos à disposição.\n\nAtenciosamente,\nRepresentação Comercial`);
     setEmailSuccess(false);
     setEmailFallbackOpened(false);
     setEmailMarkWarning('');
@@ -842,6 +876,7 @@ export default function PedidosTab({
     const itemsList = buildOrderCopyItemsText(emailPedido.itens);
     const fatType = emailPedido.tipoFaturamento || cli?.tipoFaturamento || 'Nota Fiscal';
     const freteTxt = getOrderFreightText(emailPedido);
+    const cubageLine = getOrderCubageText(emailPedido) ? `\nVolume total: ${getOrderCubageText(emailPedido)}` : '';
 
     let greeting = 'Prezado(a) Cliente';
     if (type === 'fornecedor') {
@@ -852,7 +887,7 @@ export default function PedidosTab({
       greeting = `Prezado(a) ${cli?.contato || 'Cliente'}`;
     }
 
-    setEmailBody(`${greeting},\n\nSegue a cópia digital do Pedido de Venda #${emailPedido.numeroPedido}.\n\nTipo de Faturamento: ${fatType === 'Notinha' ? 'Notinha (Sem NF)' : 'Nota Fiscal'}\nFrete: ${freteTxt}\nStatus: ${emailPedido.status}\n\n*Itens do Pedido:*\n${itemsList}\n\nResumo Financeiro:\nSubtotal Produtos: ${formatarMoeda(emailPedido.valorSubtotal || emailPedido.valorTotal)}\nValor Total: ${formatarMoeda(emailPedido.valorTotal)}\n\nQualquer dúvida, estamos à disposição.\n\nAtenciosamente,\nRepresentação Comercial`);
+    setEmailBody(`${greeting},\n\nSegue a cópia digital do Pedido de Venda #${emailPedido.numeroPedido}.\n\nTipo de Faturamento: ${fatType === 'Notinha' ? 'Notinha (Sem NF)' : 'Nota Fiscal'}\nFrete: ${freteTxt}${cubageLine}\nStatus: ${emailPedido.status}\n\n*Itens do Pedido:*\n${itemsList}\n\nResumo Financeiro:\nSubtotal Produtos: ${formatarMoeda(emailPedido.valorSubtotal || emailPedido.valorTotal)}\nValor Total: ${formatarMoeda(emailPedido.valorTotal)}\n\nQualquer dúvida, estamos à disposição.\n\nAtenciosamente,\nRepresentação Comercial`);
   };
 
   const buildWhatsAppMessageText = (p: Pedido) => {
@@ -866,6 +901,7 @@ export default function PedidosTab({
     }
 
     const subtotalMercadorias = p.valorSubtotal || p.itens.reduce((sum, item) => sum + item.totalItem, 0);
+    const cubageLine = getOrderCubageText(p) ? `\nVolume total: ${getOrderCubageText(p)}` : '';
     const userName = formatUserNameClean(currentUser);
     const empresaNome = empresaRepresentacao?.nomeFantasia || empresaRepresentacao?.razaoSocial || 'Representação Comercial';
 
@@ -875,7 +911,7 @@ Itens do pedido
 ${itemsList}
 
 Valor total: ${formatarMoeda(p.valorTotal)}
-Valor frete: ${freteValText}
+Valor frete: ${freteValText}${cubageLine}
 Valor mercadorias: ${formatarMoeda(subtotalMercadorias)}
 
 Att, ${userName}
@@ -988,6 +1024,12 @@ ${empresaNome}`;
       return;
     }
 
+    const cubageResult = buildOrderCubageFields(cubagemModo, volumeCubagemInput, cubagemNeedsRecalculation);
+    if (cubageResult.error || !cubageResult.fields) {
+      setValidationError(cubageResult.error || 'Informe ou calcule a cubagem do pedido.');
+      return;
+    }
+
     if ((tipoFaturamento === 'Nf pauta' || tipoFaturamento === 'Nf Pauta') && (!percentualNfPauta || Number(percentualNfPauta) <= 0)) {
       setValidationError('Por favor, informe a porcentagem mínima de venda com Nota Fiscal (% NF Pauta).');
       return;
@@ -1032,6 +1074,7 @@ ${empresaNome}`;
       tipoFrete,
       percentualFrete: typeof percentualFrete === 'number' ? percentualFrete : parseFloat(String(percentualFrete)) || undefined,
       freteSomarNoTotal,
+      ...cubageResult.fields,
       valorTotal: totalFinal,
       comissaoPercentual: percComissao,
       valorComissao: valorComissaoCalculado,
@@ -1144,6 +1187,21 @@ ${empresaNome}`;
       && (!selectedRepForItem?.empresaRepresentacaoId || product.empresaRepresentacaoId === selectedRepForItem.empresaRepresentacaoId)
   );
   const produtosFiltradosRepresentada = catalogProducts.filter((product) => product.ativo);
+
+  const handleRecalculateCubage = () => {
+    const result = calculateOrderCubage(itens, catalogProducts);
+    if (result.errors.length > 0 || result.volumeM3 === null) {
+      setCubagemError(result.errors.join(' '));
+      setCubagemMessage('O volume salvo foi mantido; nenhum total parcial foi gravado.');
+      setCubagemNeedsRecalculation(true);
+      return;
+    }
+    setCubagemModo('calculado');
+    setVolumeCubagemInput(String(result.volumeM3).replace('.', ','));
+    setCubagemNeedsRecalculation(false);
+    setCubagemError('');
+    setCubagemMessage(`Cubagem recalculada pelos ${itens.length} item(ns) atuais.`);
+  };
 
   return (
     <div className="space-y-6">
@@ -1648,6 +1706,79 @@ ${empresaNome}`;
                           <span className="text-[10px] font-mono text-slate-400">
                             {tipoFrete === 'CIF' ? 'CIF: Incluso' : 'FOB: Cobrado à parte'}
                           </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Cubagem do pedido: independente do valor do frete em R$ */}
+                    <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3">
+                      <div>
+                        <label className="block text-xs font-mono uppercase text-slate-700 font-bold">Volume total do pedido</label>
+                        <p className="mt-1 text-[10px] text-slate-500">Informe o total em m³ ou calcule pela embalagem cadastrada de cada SKU/variante. Isso não altera o frete em R$ nem o total financeiro.</p>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                        <div className="space-y-1">
+                          <label className="block text-[10px] font-mono uppercase text-slate-500">Modo da cubagem</label>
+                          <select
+                            value={cubagemModo}
+                            onChange={(event) => {
+                              const mode = event.target.value as '' | 'manual' | 'calculado';
+                              setCubagemModo(mode);
+                              setCubagemError('');
+                              if (mode === 'calculado') {
+                                setCubagemNeedsRecalculation(true);
+                                setCubagemMessage('Clique em “Recalcular” para calcular pelos itens atuais.');
+                              } else if (mode === 'manual') {
+                                setCubagemNeedsRecalculation(false);
+                                setCubagemMessage('Digite o volume total em m³.');
+                              } else {
+                                setVolumeCubagemInput('');
+                                setCubagemNeedsRecalculation(false);
+                                setCubagemMessage('');
+                              }
+                            }}
+                            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 focus:border-emerald-600 focus:outline-none"
+                          >
+                            <option value="">Não informar</option>
+                            <option value="manual">Digitar volume total</option>
+                            <option value="calculado">Calcular pelas embalagens</option>
+                          </select>
+                        </div>
+                        {cubagemModo === 'manual' && (
+                          <div className="space-y-1">
+                            <label className="block text-[10px] font-mono uppercase text-slate-500">Volume total (m³)</label>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              placeholder="Ex.: 1,250"
+                              value={volumeCubagemInput}
+                              onChange={(event) => setVolumeCubagemInput(event.target.value)}
+                              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono font-bold text-slate-800 focus:border-emerald-600 focus:outline-none"
+                            />
+                          </div>
+                        )}
+                        {cubagemModo === 'calculado' && (
+                          <div className="space-y-1">
+                            <label className="block text-[10px] font-mono uppercase text-slate-500">Volume total calculado</label>
+                            <div className="flex min-h-[36px] items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                              <strong className="text-xs font-mono text-slate-800">
+                                {volumeCubagemInput ? `${formatVolumeM3(parseBrazilianDecimal(volumeCubagemInput) ?? 0)} m³` : 'Ainda não calculado'}
+                              </strong>
+                              <button
+                                type="button"
+                                onClick={handleRecalculateCubage}
+                                className="shrink-0 rounded-md bg-emerald-600 px-2.5 py-1.5 text-[10px] font-bold text-white hover:bg-emerald-700"
+                              >
+                                Recalcular
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                      {cubagemMessage && <p className="text-[10px] text-slate-500">{cubagemMessage}</p>}
+                      {cubagemError && (
+                        <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[10px] leading-relaxed text-amber-900">
+                          {cubagemError}
                         </div>
                       )}
                     </div>
@@ -2779,6 +2910,9 @@ ${empresaNome}`;
                           {formatOrderFreightCopyText(printPedido, formatarMoeda, 'Sem Frete')}
                         </strong>
                       </p>
+                      {getOrderCubageText(printPedido) && (
+                        <p className="text-slate-500">Volume total: <strong className="text-slate-800">{getOrderCubageText(printPedido)}</strong></p>
+                      )}
                       <p className="text-slate-500 mt-0.5">Status: <span className="font-bold text-emerald-700">{printPedido.status.toUpperCase()}</span></p>
                     </div>
                   </div>
