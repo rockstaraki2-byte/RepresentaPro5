@@ -29,6 +29,13 @@ export declare function getCatalogSearchMatches(products: Produto[], query: stri
 export declare function findEquivalentCatalogProduct(products: Produto[], term: string, tenantId: string, representadaId: string): Produto | undefined;
 export declare function findCatalogCodeConflict(products: Produto[], code: string, tenantId: string, representadaId: string): Produto | undefined;
 export declare function suggestCatalogProductCode(products: Produto[], tenantId: string, representadaId: string): string;
+export declare function resolveProductTenantId(input: {
+  activeTenantId?: string;
+  userTenantId?: string;
+  isSystemAdmin?: boolean;
+  representedTenantId?: string;
+  representadaId?: string;
+}): string;
 export interface OrderProductDraft {
   descricao: string;
   cor?: string;

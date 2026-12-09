@@ -247,8 +247,20 @@ service cloud.firestore {
         && invite.data.get('permissoes', {}) == data.get('permissoes', {});
     }
 
+    function validOrderCubage(data) {
+      let hasMode = data.keys().hasAny(['cubagemModo']);
+      let hasVolume = data.keys().hasAny(['volumeTotalM3']);
+      return (!hasMode && !hasVolume)
+        || (hasMode && hasVolume
+          && data.cubagemModo is string
+          && data.cubagemModo in ['manual', 'calculado']
+          && data.volumeTotalM3 is number
+          && data.volumeTotalM3 > 0);
+    }
+
     function validOrder(data, id) {
       return validTenantRecord(data, id)
+        && validOrderCubage(data)
         && data.keys().hasAll([
           'numeroPedido', 'clienteId', 'representadaId', 'dataPedido', 'itens',
           'valorTotal', 'comissaoPercentual', 'valorComissao', 'status', 'createdByUserId'

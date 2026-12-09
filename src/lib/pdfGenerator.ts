@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf';
 import { Pedido, Cliente, Representada } from '../types';
 import { formatarMoeda, formatarData, calcularParcelas, formatarTipoFaturamento } from '../utils';
 import { formatOrderFreightCopyText, getOrderFreightModeLabel } from '../orderFreightLogic';
+import { formatVolumeM3 } from '../orderCubageLogic.mjs';
 
 /**
  * Generates a clean, professional vector-based PDF for a single sales order.
@@ -94,6 +95,9 @@ export function gerarPedidoPDF(
   const fatTxt = formatarTipoFaturamento(fatRaw, pedido.percentualNfPauta);
   const freteTxt = formatOrderFreightCopyText(pedido, formatarMoeda, 'Sem Frete');
   doc.text(`Emissão: ${formatarData(pedido.dataPedido)}   |   Faturamento: ${fatTxt}   |   Frete: ${freteTxt}   |   Status: ${pedido.status.toUpperCase()}`, 20, 62);
+  if (pedido.volumeTotalM3 !== undefined && Number.isFinite(pedido.volumeTotalM3)) {
+    doc.text(`Volume total: ${formatVolumeM3(pedido.volumeTotalM3)} m³`, 20, 68);
+  }
 
   let y = 74;
 

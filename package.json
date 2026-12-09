@@ -16,6 +16,7 @@
     "test:user-permissions": "node --import tsx --test tests/user-permissions.test.ts",
     "test:order-text-draft": "node --import tsx --test tests/order-text-draft.test.ts",
     "test:order-freight": "node --import tsx --test tests/order-freight.test.ts",
+    "test:order-cubage": "node --test tests/order-cubage.test.mjs",
     "test:order-copy": "node --import tsx --test tests/order-copy-visibility.test.ts",
     "test:commission-reconciliation": "node --import tsx --test tests/commission-reconciliation.test.ts",
     "test:rai": "node --import tsx --test tests/rai-core.test.ts",
