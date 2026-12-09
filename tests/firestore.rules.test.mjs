@@ -17,6 +17,7 @@ import {
   query,
   runTransaction,
   setDoc,
+  serverTimestamp,
   updateDoc,
   where,
 } from 'firebase/firestore';
@@ -733,5 +734,71 @@ test('product editing and creation require both view and edit permissions', asyn
       productId,
       codigo: 'NO-VIEW-002',
     });
+  }));
+});
+
+test('email send quota is owner-only and cannot be reset or exceeded inside its fixed window', async () => {
+  const db = environment.authenticatedContext('seller-a-uid', {
+    email: 'seller-a@example.com', email_verified: true,
+  }).firestore();
+  const controlRef = doc(db, 'emailSendLimits', 'seller-a-uid');
+  const keys = {};
+  for (let index = 0; index < 5; index += 1) keys[String(index).padStart(64, 'a')] = true;
+
+  await assertSucceeds(setDoc(controlRef, {
+    userId: 'seller-a-uid',
+    empresaRepresentacaoId: 'tenant-a',
+    rateWindowStartedAt: serverTimestamp(),
+    rateCount: 1,
+    idempotencyWindowStartedAt: serverTimestamp(),
+    requestKeys: { [Object.keys(keys)[0]]: true },
+  }));
+
+  for (let count = 2; count <= 5; count += 1) {
+    const snapshot = await getDoc(controlRef);
+    const currentKeys = snapshot.data().requestKeys;
+    currentKeys[Object.keys(keys)[count - 1]] = true;
+    await assertSucceeds(updateDoc(controlRef, {
+      rateCount: count,
+      requestKeys: currentKeys,
+      rateWindowStartedAt: snapshot.data().rateWindowStartedAt,
+      idempotencyWindowStartedAt: serverTimestamp(),
+    }));
+  }
+
+  const capped = await getDoc(controlRef);
+  const sixthKeySet = { ...capped.data().requestKeys, ['f'.repeat(64)]: true };
+  await assertFails(updateDoc(controlRef, {
+    rateCount: 6,
+    requestKeys: sixthKeySet,
+    rateWindowStartedAt: capped.data().rateWindowStartedAt,
+    idempotencyWindowStartedAt: capped.data().idempotencyWindowStartedAt,
+  }));
+
+  await assertFails(updateDoc(controlRef, {
+    rateCount: 1,
+    requestKeys: { ['f'.repeat(64)]: true },
+    rateWindowStartedAt: serverTimestamp(),
+    idempotencyWindowStartedAt: capped.data().idempotencyWindowStartedAt,
+  }));
+
+  const otherUserDb = environment.authenticatedContext('admin-a', {
+    email: 'admin-a@example.com', email_verified: true,
+  }).firestore();
+  await assertFails(getDoc(doc(otherUserDb, 'emailSendLimits', 'seller-a-uid')));
+  await assertFails(deleteDoc(controlRef));
+});
+
+test('email send quota cannot be created for another tenant', async () => {
+  const db = environment.authenticatedContext('seller-a-uid', {
+    email: 'seller-a@example.com', email_verified: true,
+  }).firestore();
+  await assertFails(setDoc(doc(db, 'emailSendLimits', 'seller-a-uid'), {
+    userId: 'seller-a-uid',
+    empresaRepresentacaoId: 'tenant-b',
+    rateWindowStartedAt: serverTimestamp(),
+    rateCount: 1,
+    idempotencyWindowStartedAt: serverTimestamp(),
+    requestKeys: { ['a'.repeat(64)]: true },
   }));
 });

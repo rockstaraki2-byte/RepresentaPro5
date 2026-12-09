@@ -8,6 +8,7 @@ import CatalogViewerModal from './CatalogViewerModal';
 import { getPdfFromIndexedDB } from '../lib/pdfStorage';
 import { auth } from '../firebase';
 import type { OrderTextDraft } from '../orderTextDraft';
+import { buildOrderEmailMailtoUrl, createOrderEmailPdfPayload, createOrderEmailPayload, measureSerializedRequestBytes, MAX_ORDER_EMAIL_REQUEST_BYTES, MAX_ORDER_EMAIL_PDF_BYTES, safeOrderEmailPdfFilename } from '../orderEmailClientLogic.mjs';
 import { buildOrderItemFromProduct, findEquivalentCatalogProduct, getCatalogSearchMatches, matchesSearch, suggestCatalogProductCode } from '../productCatalogLogic.mjs';
 import { buildOrderFreightFields, calculateOrderFreightValue, calculateOrderTotal, formatOrderFreightCopyText, getOrderFreightInputValue, getOrderFreightModeLabel, type OrderFreightOption } from '../orderFreightLogic';
 import { shouldShowRepresentadaEmailInOrderCopy } from '../orderCopyLogic';
@@ -329,6 +330,10 @@ export default function PedidosTab({
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [emailSuccess, setEmailSuccess] = useState(false);
   const [emailFallbackOpened, setEmailFallbackOpened] = useState(false);
+  const [emailFallbackLocked, setEmailFallbackLocked] = useState(false);
+  const [emailFallbackMessage, setEmailFallbackMessage] = useState('');
+  const [emailFallbackDownloadError, setEmailFallbackDownloadError] = useState('');
+  const [isDownloadingEmailPdf, setIsDownloadingEmailPdf] = useState(false);
   const [emailMarkWarning, setEmailMarkWarning] = useState('');
   const [recipientType, setRecipientType] = useState<'cliente' | 'fornecedor' | 'ambos'>('cliente');
   const [whatsappModalPedido, setWhatsappModalPedido] = useState<Pedido | null>(null);
@@ -819,6 +824,9 @@ export default function PedidosTab({
     setEmailBody(`Prezado(a) ${cli?.contato || 'Cliente'},\n\nSegue a cópia digital do Pedido de Venda #${p.numeroPedido}.\n\nTipo de Faturamento: ${fatType === 'Notinha' ? 'Notinha (Sem NF)' : 'Nota Fiscal'}\nFrete: ${freteTxt}\nStatus: ${p.status}\n\n*Itens do Pedido:*\n${itemsList}\n\nResumo Financeiro:\nSubtotal Produtos: ${formatarMoeda(p.valorSubtotal || p.valorTotal)}\nValor Total: ${formatarMoeda(p.valorTotal)}\n\nQualquer dúvida, estamos à disposição.\n\nAtenciosamente,\nRepresentação Comercial`);
     setEmailSuccess(false);
     setEmailFallbackOpened(false);
+    setEmailFallbackLocked(false);
+    setEmailFallbackMessage('');
+    setEmailFallbackDownloadError('');
     setEmailMarkWarning('');
   };
 
@@ -893,85 +901,123 @@ ${empresaNome}`;
     setIsSendingEmail(true);
     try {
       if (emailFallbackOpened) {
+        const confirmedManualSend = confirm('Você concluiu o envio manual do e-mail e deseja registrar essa confirmação no pedido?');
+        if (!confirmedManualSend) return;
         try {
           await markPedidoAsSent(emailPedido, 'E-mail');
           setEmailSuccess(true);
           setEmailFallbackOpened(false);
           setTimeout(() => setEmailPedido(null), 1800);
         } catch (error) {
-          console.error('Não foi possível registrar o envio por e-mail:', error);
           alert('Não foi possível registrar o envio. Confira sua conexão e tente novamente.');
         }
         return;
       }
 
-      const cli = clientes.find(c => c.id === emailPedido.clienteId);
-      const rep = representadas.find(r => r.id === emailPedido.representadaId);
-      
-      // Generate the PDF without saving/downloading in browser
-      const { gerarPedidoPDF } = await import('../lib/pdfGenerator');
-      const doc = gerarPedidoPDF(getPedidoWithPhotos(emailPedido), cli, rep, empresaRepresentacao, true);
-      const blob = doc.output('blob');
-      
-      const blobToBase64 = (b: Blob): Promise<string> => {
-        return new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onloadend = () => resolve(reader.result as string);
-          reader.onerror = reject;
-          reader.readAsDataURL(b);
-        });
-      };
-      
-      const dataUri = await blobToBase64(blob);
-      const parts = dataUri.split(',');
-      const pdfBase64 = parts[1] || parts[0];
-      const pdfFilename = `Pedido_${emailPedido.numeroPedido}_${rep?.nomeFantasia || 'Venda'}.pdf`;
+      if (emailFallbackLocked) return;
+
+      const currentUser = auth.currentUser;
+      if (!currentUser) throw new Error('Sua sessão expirou. Entre novamente ou use o e-mail manual.');
+      const idToken = await currentUser.getIdToken();
+      const payload = createOrderEmailPayload({
+        orderId: emailPedido.id,
+        recipientType,
+        subject: emailSubject,
+        body: emailBody,
+      });
+      const payloadBytes = measureSerializedRequestBytes(payload);
+      if (payloadBytes > MAX_ORDER_EMAIL_REQUEST_BYTES) {
+        throw Object.assign(new Error('A mensagem excede o limite seguro. Reduza o texto e tente novamente ou use o rascunho manual.'), { status: 413 });
+      }
 
       const response = await fetch('/api/email/send', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify({
-          to: emailRecipient,
-          subject: emailSubject,
-          body: emailBody,
-          attachment: pdfBase64,
-          attachmentName: pdfFilename,
-          fromName: empresaRepresentacao?.nomeFantasia || 'RepresentaPRO',
-        }),
+        body: JSON.stringify(payload),
       });
 
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.error || 'Falha ao enviar e-mail através do servidor.');
+        const message = errData.error || (response.status === 413
+          ? 'O pedido excede o limite seguro de envio. Baixe o PDF e anexe-o no e-mail manual.'
+          : 'Falha ao enviar e-mail através do servidor.');
+        throw Object.assign(new Error(message), {
+          status: response.status,
+          uncertain: errData.uncertain === true,
+        });
       }
 
       try {
         await markPedidoAsSent(emailPedido, 'E-mail');
       } catch (error) {
-        console.error('E-mail enviado, mas a etiqueta não pôde ser salva:', error);
         setEmailMarkWarning('O e-mail foi enviado, mas não foi possível salvar a etiqueta de envio.');
       }
+      setEmailFallbackLocked(false);
+      setEmailFallbackMessage('');
+      setEmailFallbackDownloadError('');
       setEmailSuccess(true);
       setTimeout(() => {
         setEmailPedido(null);
       }, 1800);
     } catch (err: any) {
-      console.error('Erro ao enviar e-mail pelo servidor, usando fallback local:', err);
-      
-      // Fallback para link mailto: local caso esteja rodando sem backend ou credenciais não estejam configuradas
-      const mailtoUrl = `mailto:${encodeURIComponent(emailRecipient)}?subject=${encodeURIComponent(emailSubject)}&body=${encodeURIComponent(emailBody)}`;
-      const confirmMailto = confirm(
-        `${err.message || 'O servidor de e-mail do sistema não pôde ser alcançado.'}\n\n` +
-        'Deseja abrir o seu aplicativo de e-mail local (Outlook, Gmail, Apple Mail, etc.) para enviar o pedido diretamente?'
-      );
-      if (confirmMailto) {
-        window.open(mailtoUrl, '_blank');
-        setEmailFallbackOpened(true);
-      }
+      setEmailFallbackLocked(true);
+      setEmailFallbackMessage(typeof err?.message === 'string' ? err.message : 'O envio automático não foi concluído. Use o rascunho manual e anexe o PDF.');
     } finally {
       setIsSendingEmail(false);
+    }
+  };
+
+  const handleDownloadEmailPdf = async () => {
+    if (!emailPedido) return;
+    setIsDownloadingEmailPdf(true);
+    setEmailFallbackDownloadError('');
+    try {
+      const currentUser = auth.currentUser;
+      if (!currentUser) throw new Error('Sua sessão expirou. Entre novamente para baixar o PDF.');
+      const payload = createOrderEmailPdfPayload({ orderId: emailPedido.id });
+      if (measureSerializedRequestBytes(payload) > MAX_ORDER_EMAIL_REQUEST_BYTES) {
+        throw new Error('A solicitação excede o limite seguro para gerar o PDF.');
+      }
+      const idToken = await currentUser.getIdToken();
+      const response = await fetch('/api/email/pdf', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        throw new Error(error.error || 'Não foi possível gerar o PDF autorizado do pedido.');
+      }
+      if (!response.headers.get('content-type')?.toLowerCase().includes('application/pdf')) {
+        throw new Error('O servidor retornou um arquivo inválido para o pedido.');
+      }
+      const blob = await response.blob();
+      if (blob.size < 10 || blob.size > MAX_ORDER_EMAIL_PDF_BYTES) {
+        throw new Error('O PDF gerado está vazio ou excede o limite seguro de 3 MB.');
+      }
+      const head = await blob.slice(0, 5).text();
+      const tail = await blob.slice(Math.max(0, blob.size - 1024)).text();
+      if (head !== '%PDF-' || !tail.includes('%%EOF')) {
+        throw new Error('O PDF gerado não passou na verificação de integridade.');
+      }
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = safeOrderEmailPdfFilename(emailPedido.numeroPedido);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setEmailFallbackDownloadError(error instanceof Error ? error.message : 'Não foi possível baixar o PDF do pedido.');
+    } finally {
+      setIsDownloadingEmailPdf(false);
     }
   };
 
@@ -2494,9 +2540,9 @@ ${empresaNome}`;
                       <input
                         type="text"
                         required
-                        placeholder="cliente@email.com"
+                        placeholder="E-mail cadastrado no pedido"
                         value={emailRecipient}
-                        onChange={(e) => setEmailRecipient(e.target.value)}
+                        readOnly
                         className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-emerald-600 focus:bg-white text-slate-800"
                         disabled={isSendingEmail}
                       />
@@ -2540,19 +2586,40 @@ ${empresaNome}`;
                       </span>
                     </div>
 
-                    <div className="bg-amber-50 border border-amber-150 p-3 rounded-xl text-[11px] text-amber-800 leading-relaxed space-y-1">
-                      <p className="font-bold flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0"></span>
-                        Aviso de Configuração de E-mail:
-                      </p>
-                      <p>
-                        Para habilitar o envio automático em segundo plano, configure as chaves <strong className="font-mono">GMAIL_USER</strong> (seu e-mail Gmail) e <strong className="font-mono">GMAIL_APP_PASS</strong> (sua Senha de App do Google) na aba de <strong>Configurações (Secrets)</strong> do AI Studio. Caso contrário, o sistema abrirá o seu aplicativo local de e-mail como fallback seguro.
-                      </p>
+                    <div className="bg-emerald-50/70 border border-emerald-100 p-3 rounded-xl text-[11px] text-emerald-900 leading-relaxed">
+                      O envio automático usa o pedido e os destinatários cadastrados no servidor. O e-mail manual continua disponível como alternativa; abrir um rascunho ou baixar o PDF não registra o pedido como enviado.
                     </div>
+
+                    {emailFallbackMessage && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] leading-relaxed text-amber-900 space-y-2">
+                        <p>{emailFallbackMessage}</p>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={handleDownloadEmailPdf}
+                            disabled={isDownloadingEmailPdf}
+                            className="rounded-lg border border-amber-300 bg-white px-3 py-2 font-bold hover:bg-amber-100 disabled:opacity-60"
+                          >
+                            {isDownloadingEmailPdf ? 'Gerando PDF...' : 'Baixar PDF para anexar'}
+                          </button>
+                          <a
+                            href={buildOrderEmailMailtoUrl({ recipient: emailRecipient, subject: emailSubject, body: emailBody })}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={() => setEmailFallbackOpened(true)}
+                            className="rounded-lg border border-amber-300 bg-white px-3 py-2 font-bold hover:bg-amber-100"
+                          >
+                            Abrir rascunho de e-mail
+                          </a>
+                        </div>
+                        {emailFallbackDownloadError && <p className="text-red-700">{emailFallbackDownloadError}</p>}
+                        <p>O rascunho não leva anexo automático: anexe o PDF baixado. O pedido só recebe a etiqueta depois de você confirmar o envio manual.</p>
+                      </div>
+                    )}
 
                     {emailFallbackOpened && (
                       <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-[11px] leading-relaxed text-emerald-800">
-                        Depois de concluir o envio no seu aplicativo de e-mail, clique em <strong>Marcar como enviado</strong> para registrar a etiqueta no pedido.
+                        Depois de concluir o envio no seu aplicativo de e-mail, confirme no botão abaixo para registrar a etiqueta no pedido.
                       </div>
                     )}
 
@@ -2569,7 +2636,7 @@ ${empresaNome}`;
                       <button
                         type="submit"
                         className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2 rounded-lg text-xs font-bold transition-all shadow-md cursor-pointer flex items-center gap-1.5"
-                        disabled={isSendingEmail}
+                        disabled={isSendingEmail || (emailFallbackLocked && !emailFallbackOpened)}
                       >
                         {isSendingEmail ? (
                           <>
@@ -2579,7 +2646,7 @@ ${empresaNome}`;
                         ) : (
                           <>
                             <Send className="w-3.5 h-3.5" />
-                            <span>{emailFallbackOpened ? 'Marcar como enviado' : 'Enviar por E-mail'}</span>
+                            <span>{emailFallbackOpened ? 'Confirmar envio manual' : emailFallbackLocked ? 'Envio automático bloqueado' : 'Enviar por Gmail'}</span>
                           </>
                         )}
                       </button>

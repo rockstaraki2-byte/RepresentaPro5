@@ -4,13 +4,28 @@ import { GoogleGenAI, Type } from '@google/genai';
 import path from 'path';
 import fs from 'fs';
 import dotenv from 'dotenv';
-import nodemailer from 'nodemailer';
 import { handleOrderTextDraftRequest } from './src/orderTextDraftApi';
+import { handleOrderEmailSendRequest } from './api/email/send';
+import { handleOrderEmailPdfRequest } from './api/email/pdf';
 
 dotenv.config();
 
 async function startServer() {
   const app = express();
+
+  // Parse this endpoint under its own effective byte cap before the general
+  // development parser, which accepts larger payloads for unrelated routes.
+  const orderEmailJsonParser = express.json({ limit: '32kb' });
+  const parseOrderEmailRequest = (req: any, res: any, next: any) => {
+    orderEmailJsonParser(req, res, (error) => {
+      if (!error) return next();
+      if (error.status === 413 || error.type === 'entity.too.large') return res.status(413).json({ error: 'A solicitação excede o limite seguro permitido.' });
+      return res.status(400).json({ error: 'Não foi possível ler os dados do envio.' });
+    });
+  };
+  app.post('/api/email/send', parseOrderEmailRequest, handleOrderEmailSendRequest);
+  app.post('/api/email/pdf', parseOrderEmailRequest, handleOrderEmailPdfRequest);
+
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
@@ -149,96 +164,6 @@ async function startServer() {
       return res.status(500).json({ 
         error: 'Erro ao buscar o CNPJ na Receita Federal. Por favor, verifique o número ou tente preencher manualmente.' 
       });
-    }
-  });
-
-  // Send sales order copy via email
-  app.post('/api/email/send', async (req, res) => {
-    try {
-      const { to, subject, body, attachment, attachmentName, gmailUser: bodyGmailUser, gmailAppPass: bodyGmailPass, fromName: bodyFromName } = req.body;
-      if (!to || !subject || !body) {
-        return res.status(400).json({ error: 'Os campos "to", "subject" e "body" são obrigatórios.' });
-      }
-
-      // Use the tenant-specific credentials passed in the body if available; otherwise fallback to env
-      const gmailUser = bodyGmailUser || process.env.GMAIL_USER;
-      const gmailPass = bodyGmailPass || process.env.GMAIL_APP_PASS;
-      const fromName = bodyFromName || process.env.SMTP_FROM_NAME || 'RepresentaPRO';
-
-      console.log(`========================================`);
-      console.log(`[EMAIL SENDING SERVICE]`);
-      console.log(`Destinatário: ${to}`);
-      console.log(`Assunto: ${subject}`);
-      console.log(`Gmail Remetente: ${gmailUser || 'Não configurado'}`);
-      console.log(`Origem das credenciais: ${bodyGmailUser ? 'Empresa (Multi-Tenant)' : 'Servidor (Global)'}`);
-      console.log(`Anexo recebido: ${attachment ? 'Sim' : 'Não'} (${attachmentName || 'sem nome'})`);
-      console.log(`========================================`);
-
-      if (gmailUser && gmailPass) {
-        const transporter = nodemailer.createTransport({
-          service: 'gmail',
-          auth: {
-            user: gmailUser,
-            pass: gmailPass,
-          },
-        });
-
-        const mailOptions: any = {
-          from: `"${fromName}" <${gmailUser}>`,
-          to,
-          subject,
-          text: body,
-        };
-
-        if (attachment) {
-          let cleanBase64 = attachment;
-          if (cleanBase64.includes('%')) {
-            try {
-              cleanBase64 = decodeURIComponent(cleanBase64);
-            } catch (e) {
-              console.warn('Falha ao decodificar URI do anexo:', e);
-            }
-          }
-          if (cleanBase64.includes('base64,')) {
-            cleanBase64 = cleanBase64.split('base64,')[1];
-          }
-          // Remove any potential whitespace or newlines that might disrupt decoding
-          cleanBase64 = cleanBase64.replace(/\s/g, '');
-
-          mailOptions.attachments = [
-            {
-              filename: attachmentName || 'pedido.pdf',
-              content: Buffer.from(cleanBase64, 'base64'),
-              contentType: 'application/pdf',
-            }
-          ];
-        }
-
-        await transporter.sendMail(mailOptions);
-
-        return res.json({ 
-          success: true, 
-          message: 'Cópia do pedido enviada por e-mail com o anexo PDF!' 
-        });
-      } else {
-        // No email credentials configured
-        return res.status(501).json({
-          error: 'Credenciais de e-mail não foram configuradas. Por favor, adicione o E-mail e a Senha de App na aba Admin (ao editar sua Empresa) ou nas configurações (Secrets) do sistema.',
-          needsFallback: true
-        });
-      }
-    } catch (error: any) {
-      console.error('Erro ao processar envio de e-mail:', error);
-      let errorMessage = error.message || 'Erro interno ao processar o e-mail.';
-      if (typeof errorMessage === 'string' && (
-        errorMessage.includes('534-5.7.9') || 
-        errorMessage.includes('Application-specific password required') || 
-        errorMessage.includes('Invalid login') || 
-        errorMessage.includes('EAUTH')
-      )) {
-        errorMessage = 'Falha de login no Gmail (Erro 534/EAUTH). Como a conta possui Verificação em Duas Etapas ativa, você DEVE gerar e cadastrar uma "Senha de App" de 16 dígitos nas configurações de segurança do Google (myaccount.google.com -> Segurança -> Senhas de app) e utilizá-la em vez de sua senha padrão do Gmail.';
-      }
-      return res.status(500).json({ error: errorMessage });
     }
   });
 
