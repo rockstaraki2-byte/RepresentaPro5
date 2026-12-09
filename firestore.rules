@@ -416,9 +416,14 @@ service cloud.firestore {
             && linkedConversionClientMatchesLead(id)));
     }
 
-    function orderFinancialFieldsUnchanged() {
-      return !request.resource.data.diff(resource.data).affectedKeys()
-        .hasAny(['statusComissao', 'comissaoPercentual', 'valorComissao']);
+    function validRepresentativeOrderFinancialChanges() {
+      let changedFields = request.resource.data.diff(resource.data).affectedKeys();
+      return !changedFields.hasAny(['statusComissao', 'comissaoPercentual'])
+        && (!changedFields.hasAny(['valorComissao', 'valorSubtotal'])
+          || (request.resource.data.keys().hasAny(['valorSubtotal'])
+            && request.resource.data.valorSubtotal is number
+            && request.resource.data.valorSubtotal >= 0
+            && request.resource.data.valorComissao == request.resource.data.valorSubtotal * request.resource.data.comissaoPercentual / 100));
     }
 
     function validCompany(data, id) {
@@ -658,8 +663,8 @@ service cloud.firestore {
         && request.resource.data.createdByUserId == resource.data.createdByUserId
         && canAccessTenant(resource.data.empresaRepresentacaoId)
         && permissionEnabled('editarPedidos', true)
-        && (isTenantAdmin() || ownsOrder(resource.data))
-        && (isTenantAdmin() || orderFinancialFieldsUnchanged());
+        && (isTenantAdmin()
+          || (ownsOrder(resource.data) && validRepresentativeOrderFinancialChanges()));
       allow delete: if permissionEnabled('excluirPedidos', false)
         && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
         && (isTenantAdmin() || ownsOrder(resource.data));

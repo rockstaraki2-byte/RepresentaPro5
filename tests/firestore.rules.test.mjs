@@ -126,6 +126,13 @@ beforeEach(async () => {
     await setDoc(doc(db, 'pedidos', 'order-seller-a'), order('order-seller-a', 'tenant-a', 'seller-a-uid'));
     await setDoc(doc(db, 'pedidos', 'order-seller-b'), order('order-seller-b', 'tenant-a', 'someone-else'));
     await setDoc(doc(db, 'pedidos', 'order-tenant-b'), order('order-tenant-b', 'tenant-b', 'other-uid'));
+    await setDoc(doc(db, 'pedidos', 'order-representative-a'), {
+      ...order('order-representative-a', 'tenant-a', 'rep-a-uid'),
+      itens: [{ id: 'item-existing', descricao: 'Produto anterior', quantidade: 1, precoUnitario: 20, totalItem: 20 }],
+      valorSubtotal: 20,
+      valorTotal: 20,
+      valorComissao: 1,
+    });
     await setDoc(doc(db, 'leads', 'lead-seller-a'), lead('lead-seller-a', 'tenant-a', 'seller-a-uid'));
     await setDoc(doc(db, 'leads', 'lead-seller-b'), lead('lead-seller-b', 'tenant-a', 'someone-else'));
     await setDoc(doc(db, 'leads', 'lead-tenant-b'), lead('lead-tenant-b', 'tenant-b', 'other-uid'));
@@ -301,6 +308,78 @@ test('validates cubage mode and volume consistently at the Firestore boundary', 
   const saved = await assertSucceeds(getDoc(updateRef));
   assert.equal(saved.data().cubagemModo, 'calculado');
   assert.equal(saved.data().volumeTotalM3, 4.2);
+});
+
+test('lets a representative save an item edit to their own order without changing commission controls', async () => {
+  const db = environment.authenticatedContext('rep-a-uid', {
+    email: 'rep-a@example.com',
+    email_verified: true,
+  }).firestore();
+  const orderRef = doc(db, 'pedidos', 'order-representative-a');
+  const existing = (await getDoc(orderRef)).data();
+  const updatedItem = { ...existing.itens[0], quantidade: 2, totalItem: 40 };
+  const item = {
+    id: 'item-new',
+    descricao: 'Produto fictício',
+    quantidade: 10,
+    precoUnitario: 14,
+    totalItem: 140,
+  };
+
+  // The app saves the complete edited order through setDoc, so this mirrors that write path.
+  await assertSucceeds(setDoc(orderRef, {
+    ...existing,
+    itens: [updatedItem, item],
+    valorSubtotal: 180,
+    valorTotal: 180,
+    valorComissao: 9,
+  }));
+  const saved = (await getDoc(orderRef)).data();
+  assert.equal(saved.itens.length, 2);
+  assert.equal(saved.itens[0].quantidade, 2);
+  assert.equal(saved.itens[1].quantidade, 10);
+  assert.equal(saved.valorTotal, 180);
+  assert.equal(saved.valorComissao, 9);
+
+  await assertFails(setDoc(orderRef, { ...saved, valorComissao: 80 }));
+  await assertFails(setDoc(orderRef, { ...saved, valorSubtotal: 80 }));
+  await assertFails(setDoc(orderRef, { ...saved, comissaoPercentual: 10 }));
+  await assertFails(setDoc(orderRef, { ...saved, statusComissao: 'Liberada' }));
+});
+
+test('denies a representative from another tenant editing an order', async () => {
+  const db = environment.authenticatedContext('rep-a-uid', {
+    email: 'rep-a@example.com',
+    email_verified: true,
+  }).firestore();
+  const orderRef = doc(db, 'pedidos', 'order-tenant-b');
+
+  await assertFails(setDoc(orderRef, {
+    ...order('order-tenant-b', 'tenant-b', 'other-uid'),
+    itens: [{ id: 'cross-tenant-item', descricao: 'Produto fictício', quantidade: 1, precoUnitario: 50, totalItem: 50 }],
+    valorSubtotal: 50,
+    valorTotal: 50,
+    valorComissao: 2.5,
+  }));
+});
+
+test('keeps tenant administrator updates allowed for another user order', async () => {
+  const db = environment.authenticatedContext('admin-a', {
+    email: 'admin-a@example.com',
+    email_verified: true,
+  }).firestore();
+  const orderRef = doc(db, 'pedidos', 'order-representative-a');
+  const existing = (await getDoc(orderRef)).data();
+
+  await assertSucceeds(setDoc(orderRef, {
+    ...existing,
+    itens: [{ id: 'admin-item', descricao: 'Produto fictício', quantidade: 2, precoUnitario: 30, totalItem: 60 }],
+    valorSubtotal: 60,
+    valorTotal: 60,
+    comissaoPercentual: 8,
+    valorComissao: 4.8,
+    statusComissao: 'Liberada',
+  }));
 });
 
 test('persists the manually entered por m³ freight fields on an order', async () => {
