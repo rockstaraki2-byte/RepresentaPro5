@@ -272,6 +272,37 @@ test('limits a seller to orders they created', async () => {
   await assertFails(getDoc(doc(db, 'pedidos', 'order-seller-b')));
 });
 
+test('validates cubage mode and volume consistently at the Firestore boundary', async () => {
+  const db = environment.authenticatedContext('admin-a', {
+    email: 'admin-a@example.com', email_verified: true,
+  }).firestore();
+  const createOrder = (id, cubage = {}) => setDoc(
+    doc(db, 'pedidos', id),
+    { ...order(id, 'tenant-a', 'admin-a'), ...cubage },
+  );
+
+  await assertSucceeds(createOrder('order-no-cubage'));
+  await assertSucceeds(createOrder('order-manual-cubage', { cubagemModo: 'manual', volumeTotalM3: 2.5 }));
+  await assertSucceeds(createOrder('order-calculated-cubage', { cubagemModo: 'calculado', volumeTotalM3: 3.6 }));
+
+  await assertFails(createOrder('order-negative-cubage', { cubagemModo: 'manual', volumeTotalM3: -0.1 }));
+  await assertFails(createOrder('order-zero-cubage', { cubagemModo: 'manual', volumeTotalM3: 0 }));
+  await assertFails(createOrder('order-text-cubage', { cubagemModo: 'manual', volumeTotalM3: '2.5' }));
+  await assertFails(createOrder('order-invalid-cubage-mode', { cubagemModo: 'automatico', volumeTotalM3: 2.5 }));
+  await assertFails(createOrder('order-empty-cubage-mode', { cubagemModo: '', volumeTotalM3: 2.5 }));
+  await assertFails(createOrder('order-mode-without-volume', { cubagemModo: 'manual' }));
+  await assertFails(createOrder('order-volume-without-mode', { volumeTotalM3: 2.5 }));
+
+  const updateRef = doc(db, 'pedidos', 'order-cubage-update');
+  await assertSucceeds(createOrder('order-cubage-update', { cubagemModo: 'manual', volumeTotalM3: 1.25 }));
+  await assertFails(updateDoc(updateRef, { volumeTotalM3: -1 }));
+  await assertFails(updateDoc(updateRef, { cubagemModo: 'invalido' }));
+  await assertSucceeds(updateDoc(updateRef, { cubagemModo: 'calculado', volumeTotalM3: 4.2 }));
+  const saved = await assertSucceeds(getDoc(updateRef));
+  assert.equal(saved.data().cubagemModo, 'calculado');
+  assert.equal(saved.data().volumeTotalM3, 4.2);
+});
+
 test('persists the manually entered por m³ freight fields on an order', async () => {
   const db = environment.authenticatedContext('admin-a', {
     email: 'admin-a@example.com',

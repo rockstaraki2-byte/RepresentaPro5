@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Produto, Representada } from '../types';
+import { Produto, Representada, VariantPackageDimensions } from '../types';
 import { formatarMoeda, getUserPermissions } from '../utils';
+import { parseBrazilianDecimal } from '../orderCubageLogic.mjs';
 import { 
   Plus, 
   Edit3, 
@@ -19,6 +20,7 @@ import { motion, AnimatePresence } from 'motion/react';
 
 const normalizeProductSearch = (value: string) =>
   value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+const normalizeVariantPackageIdentity = (value: string) => normalizeProductSearch(value).replace(/\s+/g, ' ');
 
 const parseProductAliases = (value: string): string[] => {
   const seen = new Set<string>();
@@ -82,6 +84,20 @@ interface ProdutosTabProps {
   currentUser?: any;
 }
 
+interface VariantPackageDraft {
+  key: string;
+  cor: string;
+  variacao: string;
+  comprimento: string;
+  largura: string;
+  altura: string;
+  unidade: 'mm' | 'cm' | 'm' | '';
+}
+
+const emptyVariantPackage = (key: string): VariantPackageDraft => ({
+  key, cor: '', variacao: '', comprimento: '', largura: '', altura: '', unidade: 'cm',
+});
+
 export default function ProdutosTab({
   produtos,
   representadas,
@@ -107,6 +123,9 @@ export default function ProdutosTab({
     ativo: true,
   });
   const [apelidosText, setApelidosText] = useState('');
+  const [packageDimensionsDraft, setPackageDimensionsDraft] = useState({ comprimento: '', largura: '', altura: '' });
+  const [packageDimensionUnit, setPackageDimensionUnit] = useState<'mm' | 'cm' | 'm' | ''>('cm');
+  const [variantPackageDrafts, setVariantPackageDrafts] = useState<VariantPackageDraft[]>([]);
   const [isProcessingPhoto, setIsProcessingPhoto] = useState(false);
   const [isSavingProduct, setIsSavingProduct] = useState(false);
 
@@ -124,12 +143,30 @@ export default function ProdutosTab({
     });
     setEditingId(null);
     setApelidosText('');
+    setPackageDimensionsDraft({ comprimento: '', largura: '', altura: '' });
+    setPackageDimensionUnit('cm');
+    setVariantPackageDrafts([]);
     setValidationError(null);
   };
 
   const handleEditClick = (prod: Produto) => {
     setForm(prod);
     setApelidosText((prod.apelidos || []).join('\n'));
+    setPackageDimensionsDraft({
+      comprimento: prod.dimensoesEmbalagem ? String(prod.dimensoesEmbalagem.comprimento) : '',
+      largura: prod.dimensoesEmbalagem ? String(prod.dimensoesEmbalagem.largura) : '',
+      altura: prod.dimensoesEmbalagem ? String(prod.dimensoesEmbalagem.altura) : '',
+    });
+    setPackageDimensionUnit(prod.dimensoesEmbalagem?.unidade || '');
+    setVariantPackageDrafts((prod.embalagensPorVariacao || []).map((entry, index) => ({
+      key: `variant-${index}`,
+      cor: entry.cor || '',
+      variacao: entry.variacao || '',
+      comprimento: String(entry.comprimento),
+      largura: String(entry.largura),
+      altura: String(entry.altura),
+      unidade: entry.unidade,
+    })));
     setEditingId(prod.id);
     setValidationError(null);
     setIsFormExpanded(true);
@@ -145,6 +182,64 @@ export default function ProdutosTab({
       return;
     }
 
+    const dimensionValues = [packageDimensionsDraft.comprimento, packageDimensionsDraft.largura, packageDimensionsDraft.altura];
+    const hasAnyDimension = dimensionValues.some((value) => value.trim() !== '');
+    let dimensoesEmbalagem: Produto['dimensoesEmbalagem'];
+    if (hasAnyDimension) {
+      const parsedDimensions = {
+        comprimento: parseBrazilianDecimal(packageDimensionsDraft.comprimento),
+        largura: parseBrazilianDecimal(packageDimensionsDraft.largura),
+        altura: parseBrazilianDecimal(packageDimensionsDraft.altura),
+      };
+      if (!packageDimensionUnit || Object.values(parsedDimensions).some((value) => value === null || value <= 0)) {
+        setValidationError('Informe comprimento, largura e altura maiores que zero e selecione a unidade da embalagem.');
+        return;
+      }
+      dimensoesEmbalagem = {
+        comprimento: parsedDimensions.comprimento!,
+        largura: parsedDimensions.largura!,
+        altura: parsedDimensions.altura!,
+        unidade: packageDimensionUnit,
+      };
+    }
+
+    const populatedVariantRows = variantPackageDrafts.filter((entry) =>
+      [entry.cor, entry.variacao, entry.comprimento, entry.largura, entry.altura].some((value) => String(value).trim() !== '')
+    );
+    let embalagensPorVariacao: VariantPackageDimensions[] | undefined;
+    if (populatedVariantRows.length > 0) {
+      const parsedVariantRows = populatedVariantRows.map((entry) => ({
+        entry,
+        comprimento: parseBrazilianDecimal(entry.comprimento),
+        largura: parseBrazilianDecimal(entry.largura),
+        altura: parseBrazilianDecimal(entry.altura),
+      }));
+      const invalidVariantRow = parsedVariantRows.find(({ entry, comprimento, largura, altura }) =>
+        (!entry.cor.trim() && !entry.variacao.trim())
+          || !entry.unidade
+          || comprimento === null || comprimento <= 0
+          || largura === null || largura <= 0
+          || altura === null || altura <= 0
+      );
+      if (invalidVariantRow) {
+        setValidationError('Em cada embalagem por variante, informe cor ou variação, as três dimensões maiores que zero e a unidade.');
+        return;
+      }
+      const variantKeys = parsedVariantRows.map(({ entry }) => `${normalizeVariantPackageIdentity(entry.cor)}|${normalizeVariantPackageIdentity(entry.variacao)}`);
+      if (new Set(variantKeys).size !== variantKeys.length) {
+        setValidationError('Há embalagens repetidas para a mesma combinação de cor e variação.');
+        return;
+      }
+      embalagensPorVariacao = parsedVariantRows.map(({ entry, comprimento, largura, altura }) => ({
+        cor: entry.cor.trim() || undefined,
+        variacao: entry.variacao.trim() || undefined,
+        comprimento: comprimento!,
+        largura: largura!,
+        altura: altura!,
+        unidade: entry.unidade as 'mm' | 'cm' | 'm',
+      }));
+    }
+
     const finalForm: Produto = {
       id: editingId || `prod-${Date.now()}`,
       codigo: form.codigo.trim().toUpperCase(),
@@ -157,6 +252,8 @@ export default function ProdutosTab({
       ativo: form.ativo !== false,
       cor: form.cor?.trim(),
       variacao: form.variacao?.trim(),
+      dimensoesEmbalagem,
+      embalagensPorVariacao,
       fotoUrl: form.fotoUrl || undefined,
     };
 
@@ -434,6 +531,98 @@ export default function ProdutosTab({
                         onChange={(e) => setForm({ ...form, unidade: e.target.value })}
                         className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 text-xs focus:outline-none focus:border-emerald-600 focus:bg-white text-slate-800"
                       />
+                    </div>
+
+                    {/* Dimensões explícitas da embalagem */}
+                    <div className="md:col-span-4 rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                      <div>
+                        <label className="block text-xs font-mono uppercase text-slate-700 font-bold">Dimensões da embalagem (opcional)</label>
+                        <p className="mt-1 text-[10px] text-slate-500">A unidade começa em centímetros (cm); ajuste se necessário. Essas medidas explícitas da embalagem valem para todas as variantes sem uma substituição específica abaixo. Nunca inferimos medidas ou unidade da descrição comercial.</p>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                        {(['comprimento', 'largura', 'altura'] as const).map((dimension) => (
+                          <div key={dimension} className="space-y-1">
+                            <label className="block text-[10px] font-mono uppercase text-slate-500">{dimension} *</label>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              placeholder="Ex.: 120,5"
+                              value={packageDimensionsDraft[dimension]}
+                              onChange={(event) => setPackageDimensionsDraft((current) => ({ ...current, [dimension]: event.target.value }))}
+                              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-mono text-slate-800 focus:border-emerald-600 focus:outline-none"
+                            />
+                          </div>
+                        ))}
+                        <div className="space-y-1">
+                          <label className="block text-[10px] font-mono uppercase text-slate-500">Unidade *</label>
+                          <select
+                            value={packageDimensionUnit}
+                            onChange={(event) => setPackageDimensionUnit(event.target.value as 'mm' | 'cm' | 'm' | '')}
+                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 focus:border-emerald-600 focus:outline-none"
+                          >
+                            <option value="">Selecione</option>
+                            <option value="mm">Milímetros (mm)</option>
+                            <option value="cm">Centímetros (cm)</option>
+                            <option value="m">Metros (m)</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div className="space-y-2 border-t border-slate-200 pt-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <span className="block text-[10px] font-mono font-bold uppercase text-slate-700">Embalagens por variante (opcional)</span>
+                            <span className="text-[10px] text-slate-500">Informe a combinação exata do pedido para variantes com embalagens diferentes; sem correspondência, vale a dimensão geral acima.</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setVariantPackageDrafts((current) => [...current, emptyVariantPackage(`variant-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)])}
+                            className="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100"
+                          >
+                            Adicionar variante
+                          </button>
+                        </div>
+                        {variantPackageDrafts.map((entry) => (
+                          <div key={entry.key} className="grid grid-cols-1 sm:grid-cols-4 xl:grid-cols-7 gap-2 rounded-lg border border-slate-200 bg-white p-2">
+                            {(['cor', 'variacao'] as const).map((variantField) => (
+                              <div key={variantField} className="space-y-1">
+                                <label className="block text-[10px] font-mono uppercase text-slate-500">{variantField === 'cor' ? 'Cor (opcional)' : 'Variação (opcional)'}</label>
+                                <input
+                                  type="text"
+                                  value={entry[variantField]}
+                                  onChange={(event) => setVariantPackageDrafts((current) => current.map((row) => row.key === entry.key ? { ...row, [variantField]: event.target.value } : row))}
+                                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                                />
+                              </div>
+                            ))}
+                            {(['comprimento', 'largura', 'altura'] as const).map((dimension) => (
+                              <div key={dimension} className="space-y-1">
+                                <label className="block text-[10px] font-mono uppercase text-slate-500">{dimension}</label>
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  placeholder="0,0"
+                                  value={entry[dimension]}
+                                  onChange={(event) => setVariantPackageDrafts((current) => current.map((row) => row.key === entry.key ? { ...row, [dimension]: event.target.value } : row))}
+                                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-mono text-slate-800 focus:border-emerald-600 focus:outline-none"
+                                />
+                              </div>
+                            ))}
+                            <div className="space-y-1">
+                              <label className="block text-[10px] font-mono uppercase text-slate-500">Unidade</label>
+                              <select
+                                value={entry.unidade}
+                                onChange={(event) => setVariantPackageDrafts((current) => current.map((row) => row.key === entry.key ? { ...row, unidade: event.target.value as 'mm' | 'cm' | 'm' | '' } : row))}
+                                className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                              >
+                                <option value="">Selecione</option><option value="mm">mm</option><option value="cm">cm</option><option value="m">m</option>
+                              </select>
+                            </div>
+                            <div className="flex items-end">
+                              <button type="button" onClick={() => setVariantPackageDrafts((current) => current.filter((row) => row.key !== entry.key))} className="w-full rounded-md border border-red-200 px-2 py-2 text-[10px] font-bold text-red-600 hover:bg-red-50">Remover</button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
 
                     {/* Descrição / Observações */}
