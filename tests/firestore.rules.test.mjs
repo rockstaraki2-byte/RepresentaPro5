@@ -94,6 +94,61 @@ const lead = (id, company, owner) => ({
   atualizadoEm: '2026-10-26T10:00:00.000Z',
 });
 
+async function createCommercialRecord(db, collectionName, record) {
+  const sequenceRef = doc(db, 'codigoComercialCounters', record.empresaRepresentacaoId, 'tipos', collectionName);
+  const requestRef = doc(db, 'codigoComercialRequests', record.empresaRepresentacaoId, 'tipos', collectionName, 'requests', record.id);
+  const recordRef = doc(db, collectionName, record.id);
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    let attemptedSequence = 0;
+    try {
+      return await runTransaction(db, async (transaction) => {
+        const requestSnapshot = await transaction.get(requestRef);
+        if (requestSnapshot.exists()) {
+          return { ...record, codigoComercial: requestSnapshot.data().codigoComercial };
+        }
+        const sequenceSnapshot = await transaction.get(sequenceRef);
+        const nextNumber = sequenceSnapshot.exists() ? sequenceSnapshot.data().ultimoNumero + 1 : 1;
+        attemptedSequence = nextNumber;
+        const codigoComercial = String(nextNumber).padStart(6, '0');
+        const claimRef = doc(db, 'codigoComercialClaims', record.empresaRepresentacaoId, 'tipos', collectionName, 'codigos', codigoComercial);
+        const claimSnapshot = await transaction.get(claimRef);
+        if (claimSnapshot.exists()) throw new Error('Commercial code was already claimed.');
+        const sequence = {
+          empresaRepresentacaoId: record.empresaRepresentacaoId,
+          tipoCadastro: collectionName,
+          ultimoNumero: nextNumber,
+          codigoComercial,
+          registroId: record.id,
+        };
+        transaction.set(requestRef, {
+          empresaRepresentacaoId: record.empresaRepresentacaoId,
+          tipoCadastro: collectionName,
+          codigoComercial,
+          registroId: record.id,
+          payloadFingerprint: 'a'.repeat(64),
+        });
+        transaction.set(claimRef, {
+          empresaRepresentacaoId: record.empresaRepresentacaoId,
+          tipoCadastro: collectionName,
+          codigoComercial,
+          registroId: record.id,
+        });
+        transaction.set(sequenceRef, sequence);
+        transaction.set(recordRef, { ...record, codigoComercial });
+        return { ...record, codigoComercial };
+      });
+    } catch (error) {
+      const errorCode = error instanceof Error && 'code' in error
+        ? String((error).code)
+        : '';
+      if (errorCode !== 'permission-denied' || attemptedSequence < 1 || attempt === 4) throw error;
+      const latestSequence = await getDoc(sequenceRef);
+      if (!latestSequence.exists() || latestSequence.data().ultimoNumero < attemptedSequence) throw error;
+    }
+  }
+  throw new Error('Unable to reserve test commercial code.');
+}
+
 before(async () => {
   const rules = await readFile(new URL('../firestore.rules', import.meta.url), 'utf8');
   environment = await initializeTestEnvironment({
@@ -162,7 +217,9 @@ test('lets representatives create represented companies only in their tenant', a
   }).firestore();
   const created = representedCompany('rep-created-a', 'tenant-a');
 
-  await assertSucceeds(setDoc(doc(representativeDb, 'representadas', created.id), created));
+  await assertSucceeds(createCommercialRecord(representativeDb, 'representadas', created));
+  const createdSnapshot = await assertSucceeds(getDoc(doc(representativeDb, 'representadas', created.id)));
+  assert.equal(createdSnapshot.data().codigoComercial, '000001');
   await assertFails(setDoc(
     doc(representativeDb, 'representadas', 'rep-created-b'),
     representedCompany('rep-created-b', 'tenant-b'),
@@ -193,9 +250,60 @@ test('enforces tenant scope and edit permissions for writes', async () => {
     email_verified: true,
   }).firestore();
 
-  await assertSucceeds(setDoc(doc(db, 'clientes', 'new-client-a'), client('new-client-a', 'tenant-a')));
+  const newClient = await assertSucceeds(createCommercialRecord(db, 'clientes', client('new-client-a', 'tenant-a')));
+  assert.equal(newClient.codigoComercial, '000001');
   await assertFails(setDoc(doc(db, 'clientes', 'new-client-b'), client('new-client-b', 'tenant-b')));
   await assertFails(updateDoc(doc(db, 'clientes', 'client-a'), { empresaRepresentacaoId: 'tenant-b' }));
+});
+
+test('allocates independent sequential commercial codes and binds each allocation to one tenant record', async () => {
+  const adminA = environment.authenticatedContext('admin-a', {
+    email: 'admin-a@example.com', email_verified: true,
+  }).firestore();
+  const adminB = environment.authenticatedContext('admin-b', {
+    email: 'admin-b@example.com', email_verified: true,
+  }).firestore();
+
+  const clientOne = await assertSucceeds(createCommercialRecord(adminA, 'clientes', client('sequence-client-1', 'tenant-a')));
+  const clientTwo = await assertSucceeds(createCommercialRecord(adminA, 'clientes', client('sequence-client-2', 'tenant-a')));
+  const representedOne = await assertSucceeds(createCommercialRecord(adminA, 'representadas', representedCompany('sequence-rep-1', 'tenant-a')));
+  const otherTenantClient = await assertSucceeds(createCommercialRecord(adminB, 'clientes', client('sequence-client-b', 'tenant-b')));
+  assert.equal(clientOne.codigoComercial, '000001');
+  assert.equal(clientTwo.codigoComercial, '000002');
+  assert.equal(representedOne.codigoComercial, '000001');
+  assert.equal(otherTenantClient.codigoComercial, '000001');
+  const retriedClient = await assertSucceeds(createCommercialRecord(adminA, 'clientes', client('sequence-client-1', 'tenant-a')));
+  assert.equal(retriedClient.codigoComercial, clientOne.codigoComercial);
+  const concurrentClients = await Promise.all(Array.from({ length: 4 }, (_, index) =>
+    assertSucceeds(createCommercialRecord(adminA, 'clientes', client(`parallel-client-${index}`, 'tenant-a')))));
+  assert.equal(new Set(concurrentClients.map((record) => record.codigoComercial)).size, 4);
+  assert.deepEqual(concurrentClients.map((record) => record.codigoComercial).sort(), [
+    '000003', '000004', '000005', '000006',
+  ]);
+
+  await assertFails(setDoc(doc(adminA, 'clientes', 'duplicate-commercial-code'), {
+    ...client('duplicate-commercial-code', 'tenant-a'),
+    codigoComercial: '000001',
+  }));
+  await assertFails(setDoc(doc(adminA, 'codigoComercialClaims', 'tenant-a', 'tipos', 'clientes', 'codigos', '000001'), {
+    empresaRepresentacaoId: 'tenant-a',
+    tipoCadastro: 'clientes',
+    codigoComercial: '000001',
+    registroId: 'another-record',
+  }));
+  await assertFails(updateDoc(doc(adminA, 'clientes', 'sequence-client-1'), {
+    codigoComercial: '000099',
+  }));
+  await assertFails(setDoc(doc(adminA, 'codigoComercialRequests', 'tenant-a', 'tipos', 'clientes', 'requests', 'sequence-client-1'), {
+    empresaRepresentacaoId: 'tenant-a',
+    tipoCadastro: 'clientes',
+    codigoComercial: '000001',
+    registroId: 'sequence-client-1',
+    payloadFingerprint: 'b'.repeat(64),
+  }));
+  await assertFails(getDoc(doc(adminB, 'codigoComercialCounters', 'tenant-a', 'tipos', 'clientes')));
+  await assertFails(getDoc(doc(adminB, 'codigoComercialRequests', 'tenant-a', 'tipos', 'clientes', 'requests', 'sequence-client-1')));
+  await assertFails(getDoc(doc(adminB, 'clientes', 'missing-tenant-a-client')));
 });
 
 test('scopes commission rules to finance users and restricts rule writes to tenant administrators', async () => {
@@ -476,7 +584,7 @@ test('converts a lead through one linked client and rejects cross-tenant links',
   }));
 
   const linkedClientRef = doc(sellerDb, 'clientes', 'lead-seller-a');
-  await assertSucceeds(setDoc(linkedClientRef, {
+  await assertSucceeds(createCommercialRecord(sellerDb, 'clientes', {
     ...client('lead-seller-a', 'tenant-a'),
     nomeFantasia: 'Lead lead-seller-a',
     leadOrigemId: 'lead-seller-a',

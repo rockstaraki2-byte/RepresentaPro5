@@ -6,6 +6,7 @@ import {
   doc,
   getDoc,
   getDocFromCache,
+  getDocFromServer,
   getDocs,
   getDocsFromCache,
   initializeFirestore,
@@ -36,6 +37,7 @@ import type {
   CommissionRule,
 } from './types';
 import { prepareLeadForCreate } from './leadFirestorePayload';
+import { fingerprintCommercialRecord, formatCommercialCode, getNextCommercialSequence } from './commercialCodeLogic.mjs';
 import {
   createProductWithClaims as createProductWithClaimsLogic,
   updateProductWithClaims as updateProductWithClaimsLogic,
@@ -310,6 +312,124 @@ export async function saveRepresentada(rep: Representada): Promise<void> {
   }
 }
 
+type CommercialCodeCollection = 'clientes' | 'representadas';
+
+async function createWithCommercialCode<T extends Cliente | Representada>(
+  collectionName: CommercialCodeCollection,
+  record: T,
+): Promise<T> {
+  const tenantId = record.empresaRepresentacaoId;
+  if (!tenantId || tenantId === 'all') {
+    throw new Error('Selecione uma empresa válida para gerar o código comercial.');
+  }
+
+  const recordRef = doc(db, collectionName, record.id);
+  const counterRef = doc(db, 'codigoComercialCounters', tenantId, 'tipos', collectionName);
+  const requestRef = doc(db, 'codigoComercialRequests', tenantId, 'tipos', collectionName, 'requests', record.id);
+  try {
+    const initialCounter = await getDoc(counterRef);
+    let legacyHighestSequence = 0;
+    if (!initialCounter.exists()) {
+      // Seed once from explicit legacy business codes. The tenant-filtered query
+      // is not repeated after this per-company/type counter is created.
+      const existingRecords = await getDocs(query(
+        collection(db, collectionName),
+        where('empresaRepresentacaoId', '==', tenantId),
+      ));
+      legacyHighestSequence = getNextCommercialSequence(
+        existingRecords.docs.map((snapshot) => snapshot.data()),
+        tenantId,
+      ) - 1;
+    }
+    const normalizedRecord = removeUndefinedFields(record);
+    const payloadFingerprint = await fingerprintCommercialRecord(normalizedRecord);
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      let attemptedSequence = 0;
+      try {
+        return await runTransaction(db, async (transaction) => {
+          const requestSnapshot = await transaction.get(requestRef);
+          if (requestSnapshot.exists()) {
+            const existingRequest = requestSnapshot.data();
+            if (existingRequest.empresaRepresentacaoId === tenantId
+              && existingRequest.tipoCadastro === collectionName
+              && existingRequest.registroId === record.id
+              && existingRequest.payloadFingerprint === payloadFingerprint
+              && typeof existingRequest.codigoComercial === 'string') {
+              return { ...record, codigoComercial: existingRequest.codigoComercial } as T;
+            }
+            throw new Error('Já existe uma solicitação diferente para este cadastro. Reabra a tela antes de tentar novamente.');
+          }
+
+          const counterSnapshot = await transaction.get(counterRef);
+          let currentSequence = legacyHighestSequence;
+          if (counterSnapshot.exists()) {
+            const storedSequence = counterSnapshot.data().ultimoNumero;
+            if (!Number.isSafeInteger(storedSequence) || storedSequence < 0) {
+              throw new Error('A sequência de códigos comerciais precisa de revisão antes de novos cadastros.');
+            }
+            currentSequence = storedSequence;
+          }
+
+          const nextSequence = getNextCommercialSequence([], tenantId, currentSequence);
+          attemptedSequence = nextSequence;
+          const codigoComercial = formatCommercialCode(nextSequence);
+          const createdRecord = { ...record, codigoComercial } as T;
+          const claimRef = doc(db, 'codigoComercialClaims', tenantId, 'tipos', collectionName, 'codigos', codigoComercial);
+          const existingClaim = await transaction.get(claimRef);
+          if (existingClaim.exists()) {
+            throw new Error('O código comercial já está reservado nesta empresa. Tente novamente para gerar o próximo.');
+          }
+          transaction.set(requestRef, {
+            empresaRepresentacaoId: tenantId,
+            tipoCadastro: collectionName,
+            codigoComercial,
+            registroId: record.id,
+            payloadFingerprint,
+          });
+          transaction.set(counterRef, {
+            empresaRepresentacaoId: tenantId,
+            tipoCadastro: collectionName,
+            ultimoNumero: nextSequence,
+            codigoComercial,
+            registroId: record.id,
+          });
+          transaction.set(claimRef, {
+            empresaRepresentacaoId: tenantId,
+            tipoCadastro: collectionName,
+            codigoComercial,
+            registroId: record.id,
+          });
+          transaction.set(recordRef, { ...normalizedRecord, codigoComercial });
+          return createdRecord;
+        });
+      } catch (error) {
+        const errorCode = error instanceof Error && 'code' in error
+          ? String((error as Error & { code?: unknown }).code)
+          : '';
+        if (errorCode !== 'permission-denied' || attemptedSequence < 1 || attempt === 4) throw error;
+
+        let latestCounter;
+        try {
+          latestCounter = await getDocFromServer(counterRef);
+        } catch {
+          throw error;
+        }
+        const confirmedSequence = latestCounter.exists() ? latestCounter.data().ultimoNumero : 0;
+        if (!Number.isSafeInteger(confirmedSequence) || confirmedSequence < attemptedSequence) throw error;
+        legacyHighestSequence = Math.max(legacyHighestSequence, confirmedSequence);
+      }
+    }
+    throw new Error('Não foi possível reservar um código comercial após várias tentativas. Tente novamente.');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${collectionName}/${tenantId}`);
+  }
+}
+
+export async function createRepresentadaWithCommercialCode(rep: Representada): Promise<Representada> {
+  return createWithCommercialCode('representadas', rep);
+}
+
 export async function deleteRepresentada(id: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'representadas', id));
@@ -328,6 +448,10 @@ export async function saveCliente(cli: Cliente): Promise<void> {
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'clientes');
   }
+}
+
+export async function createClienteWithCommercialCode(cli: Cliente): Promise<Cliente> {
+  return createWithCommercialCode('clientes', cli);
 }
 
 export async function deleteCliente(id: string): Promise<void> {
@@ -379,30 +503,29 @@ export async function createLead(lead: Lead): Promise<void> {
 
 export class LeadConversionError extends Error {
   clientSaved: boolean;
+  savedClient?: Cliente;
 
-  constructor(message: string, clientSaved: boolean) {
+  constructor(message: string, clientSaved: boolean, savedClient?: Cliente) {
     super(message);
     this.name = 'LeadConversionError';
     this.clientSaved = clientSaved;
+    this.savedClient = savedClient;
   }
 }
 
 /** Creates a linked customer first, then finalizes the lead conversion. */
-export async function convertLeadToCliente(lead: Lead, cliente: Cliente): Promise<void> {
+export async function convertLeadToCliente(lead: Lead, cliente: Cliente): Promise<Cliente> {
   const linkedCliente = { ...cliente, leadOrigemId: lead.id };
-  try {
-    await setDoc(doc(db, 'clientes', linkedCliente.id), removeUndefinedFields(linkedCliente));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'clientes');
-  }
+  const savedClient = await createClienteWithCommercialCode(linkedCliente);
 
   try {
     await updateDoc(doc(db, 'leads', lead.id), removeUndefinedFields(lead));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.warn('Lead conversion finalization failed', { operationType: OperationType.UPDATE, path: 'leads', message });
-    throw new LeadConversionError('O cliente foi salvo, mas o lead ainda não foi finalizado.', true);
+    throw new LeadConversionError('O cliente foi salvo, mas o lead ainda não foi finalizado.', true, savedClient);
   }
+  return savedClient;
 }
 
 export async function getPedidos(scope: TenantScope, user?: Usuario, forceServer = false): Promise<Pedido[]> {

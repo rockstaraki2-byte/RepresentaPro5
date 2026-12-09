@@ -44,7 +44,7 @@ export function buildProductPdfRows(products) {
 
 export function buildClientPdfRows(clients) {
   return clients.map((client) => [
-    explicitValue(client.codigo),
+    explicitValue(client.codigoComercial) || explicitValue(client.codigo),
     formatDocument(client.cnpj, client.tipoPessoa),
     text(client.nomeFantasia || client.razaoSocial),
     explicitRecordCep(client),
@@ -53,7 +53,7 @@ export function buildClientPdfRows(clients) {
 
 export function buildRepresentadaPdfRows(representadas) {
   return representadas.map((represented) => [
-    explicitValue(represented.codigo),
+    explicitValue(represented.codigoComercial) || explicitValue(represented.codigo),
     formatDocument(represented.cnpj, 'PJ'),
     text(represented.nomeFantasia || represented.razaoSocial),
     explicitRecordCep(represented),

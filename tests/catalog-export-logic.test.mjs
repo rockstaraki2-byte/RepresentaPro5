@@ -32,17 +32,17 @@ describe('catalog PDF export mapping', () => {
 
   it('uses only explicit business code and CEP fields when present, never technical IDs', () => {
     assert.deepEqual(buildClientPdfRows([
-      { id: 'client-technical-001', codigo: '0007', tipoPessoa: 'PF', cnpj: '01234567890', nomeFantasia: 'Cliente Demo', cep: '00123005' },
+      { id: 'client-technical-001', codigoComercial: '0007', codigo: '9999', tipoPessoa: 'PF', cnpj: '01234567890', nomeFantasia: 'Cliente Demo', cep: '00123005' },
       { id: 'client-technical-002', tipoPessoa: 'PJ', cnpj: '00123456000109', razaoSocial: 'Legado Demo', endereco: 'Rua Exemplo, 12345-678' },
     ]), [
       ['0007', '012.345.678-90', 'Cliente Demo', '00123-005'],
       ['', '00.123.456/0001-09', 'Legado Demo', ''],
     ]);
     assert.deepEqual(buildRepresentadaPdfRows([
-      { id: 'represented-technical-001', codigo: 'REP-0002', cnpj: '00123456000109', nomeFantasia: 'Fábrica Demo', endereco: 'Rodovia Demo, CEP: 01234-005' },
+      { id: 'represented-technical-001', codigoComercial: '0002', codigo: 'REP-0002', cnpj: '00123456000109', nomeFantasia: 'Fábrica Demo', endereco: 'Rodovia Demo, CEP: 01234-005' },
       { id: 'represented-technical-002', cnpj: '00123456000109', nomeFantasia: 'Legado Demo' },
     ]), [
-      ['REP-0002', '00.123.456/0001-09', 'Fábrica Demo', '01234-005'],
+      ['0002', '00.123.456/0001-09', 'Fábrica Demo', '01234-005'],
       ['', '00.123.456/0001-09', 'Legado Demo', ''],
     ]);
   });

@@ -23,6 +23,7 @@
     "audit:firestore-tenants": "node scripts/audit-firestore-tenant-readiness.mjs",
     "cleanup:firestore-secrets": "node scripts/cleanup-firestore-sensitive-fields.mjs",
     "test:product-catalog": "node --test tests/product-catalog-logic.test.mjs",
+    "test:commercial-code": "node --test tests/commercial-code.test.mjs",
     "test:catalog-export": "node --import tsx --test tests/catalog-export-logic.test.mjs tests/catalog-pdf.test.ts",
     "test:catalog-xlsx": "node --test tests/catalog-xlsx.test.mjs"
   },

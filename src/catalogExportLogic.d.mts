@@ -7,6 +7,7 @@ export declare function buildProductPdfRows(products: Array<{
   variacao?: string | null;
 }>): string[][];
 export declare function buildClientPdfRows(clients: Array<{
+  codigoComercial?: string | number | null;
   codigo?: string | number | null;
   cep?: string | number | null;
   cnpj?: string | null;
@@ -16,6 +17,7 @@ export declare function buildClientPdfRows(clients: Array<{
   endereco?: string | null;
 }>): string[][];
 export declare function buildRepresentadaPdfRows(representadas: Array<{
+  codigoComercial?: string | number | null;
   codigo?: string | number | null;
   cep?: string | number | null;
   cnpj?: string | null;

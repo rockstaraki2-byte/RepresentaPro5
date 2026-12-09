@@ -37,7 +37,7 @@ describe('catalog XLSX export', () => {
 
   it('exports only explicit client/represented codes and postal codes while preserving leading zeros', () => {
     const clients = [
-      { id: 'client-tech-1', codigo: '0007', tipoPessoa: 'PF', cnpj: '01234567890', nomeFantasia: 'Pessoa Demo', cep: '00123005' },
+      { id: 'client-tech-1', codigoComercial: '0007', codigo: '9999', tipoPessoa: 'PF', cnpj: '01234567890', nomeFantasia: 'Pessoa Demo', cep: '00123005' },
       { id: 'client-tech-2', tipoPessoa: 'PJ', cnpj: '00123456000109', razaoSocial: 'Cliente legado', endereco: 'Rua sem CEP, 12345-678' },
     ];
     const clientRows = buildClientPdfRows(scopeRecordsForSelectedCompany([

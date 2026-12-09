@@ -28,6 +28,7 @@ import CatalogViewerModal from './CatalogViewerModal';
 import { savePdfToIndexedDB, getPdfFromIndexedDB } from '../lib/pdfStorage';
 import { matchesSearch } from '../productCatalogLogic.mjs';
 import { buildRepresentadaPdfRows, scopeRecordsForSelectedCompany } from '../catalogExportLogic.mjs';
+import { formatCepInput, hasValidCep } from '../commercialCodeLogic.mjs';
 
 interface RepresentadasTabProps {
   representadas: Representada[];
@@ -60,6 +61,7 @@ export default function RepresentadasTab({
     nomeFantasia: '',
     razaoSocial: '',
     cnpj: '',
+    cep: '',
     comissaoPadrao: 5,
     telefone: '',
     email: '',
@@ -77,6 +79,7 @@ export default function RepresentadasTab({
       nomeFantasia: '',
       razaoSocial: '',
       cnpj: '',
+      cep: '',
       comissaoPadrao: 5,
       telefone: '',
       email: '',
@@ -196,14 +199,22 @@ export default function RepresentadasTab({
     e.preventDefault();
     if (isSavingRepresentada) return;
 
-    if (!form.nomeFantasia?.trim() || !form.razaoSocial?.trim() || !form.cnpj?.trim()) {
-      setValidationError('Por favor, preencha os campos obrigatórios (Nome Fantasia, Razão Social e CNPJ).');
+    const nomeFantasia = form.nomeFantasia?.trim() || '';
+    const razaoSocial = form.razaoSocial?.trim() || '';
+    if ((!nomeFantasia && !razaoSocial) || !form.cnpj?.trim()) {
+      setValidationError('Por favor, informe o nome fantasia ou a razão social e o CNPJ.');
       return;
     }
 
     const cleanedCnpj = form.cnpj.replace(/\D/g, '');
     if (cleanedCnpj.length !== 14) {
       setValidationError('O CNPJ deve conter exatamente 14 dígitos numéricos.');
+      return;
+    }
+
+    const cep = form.cep?.trim() || '';
+    if (cep && !hasValidCep(cep)) {
+      setValidationError('O CEP deve conter oito dígitos.');
       return;
     }
 
@@ -215,9 +226,11 @@ export default function RepresentadasTab({
 
     const finalForm: Representada = {
       id: editingId || `rep-${Date.now()}`,
-      nomeFantasia: form.nomeFantasia.trim(),
-      razaoSocial: form.razaoSocial.trim(),
+      codigoComercial: form.codigoComercial,
+      nomeFantasia: nomeFantasia || razaoSocial,
+      razaoSocial: razaoSocial || nomeFantasia,
       cnpj: formatarCNPJ(cleanedCnpj),
+      cep: cep ? formatCepInput(cep) : '',
       comissaoPadrao: comissao,
       telefone: form.telefone?.trim() || '',
       email: form.email?.trim() || '',
@@ -343,6 +356,16 @@ export default function RepresentadasTab({
                 )}
 
                 <form onSubmit={handleSubmit} id="rep-form-elem" className="space-y-4">
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
+                    <span className="block text-[10px] font-mono uppercase text-slate-500">Código comercial</span>
+                    {form.codigoComercial ? (
+                      <span className="font-mono font-bold text-slate-800">{form.codigoComercial}</span>
+                    ) : (
+                      <span className="text-[11px] text-slate-600">
+                        {editingId ? 'Cadastro legado sem código; ele não será preenchido automaticamente.' : 'Gerado automaticamente ao salvar neste cadastro.'}
+                      </span>
+                    )}
+                  </div>
                   <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                     
                     {/* CNPJ com Consulta */}
@@ -377,7 +400,7 @@ export default function RepresentadasTab({
 
                     {/* Nome Fantasia */}
                     <div className="space-y-1">
-                      <label className="block text-xs font-mono uppercase text-slate-500">Nome Fantasia <span className="text-red-500">*</span></label>
+                      <label className="block text-xs font-mono uppercase text-slate-500">Nome Fantasia (opcional se houver razão social)</label>
                       <input 
                         type="text"
                         placeholder="Ex: Alfa Metais"
@@ -389,13 +412,26 @@ export default function RepresentadasTab({
 
                     {/* Razão Social */}
                     <div className="space-y-1">
-                      <label className="block text-xs font-mono uppercase text-slate-500">Razão Social <span className="text-red-500">*</span></label>
+                      <label className="block text-xs font-mono uppercase text-slate-500">Razão Social (ou nome fantasia)</label>
                       <input 
                         type="text"
                         placeholder="Ex: Alfa S/A Indústria Metalúrgica"
                         value={form.razaoSocial || ''}
                         onChange={(e) => setForm({ ...form, razaoSocial: e.target.value })}
                         className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 text-xs focus:outline-none focus:border-emerald-600 focus:bg-white text-slate-805"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-xs font-mono uppercase text-slate-500">CEP</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={9}
+                        placeholder="00000-000"
+                        value={form.cep || ''}
+                        onChange={(event) => setForm({ ...form, cep: formatCepInput(event.target.value) })}
+                        className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 text-xs focus:outline-none focus:border-emerald-600 focus:bg-white text-slate-800 font-mono"
                       />
                     </div>
 
@@ -705,8 +741,10 @@ export default function RepresentadasTab({
                         </div>
                         <div>
                           <span className="text-[9px] uppercase font-mono tracking-widest text-slate-400 block">{rep.segmento}</span>
-                          <h5 className="font-serif font-bold text-sm text-slate-800 leading-tight">{rep.nomeFantasia}</h5>
+                          <h5 className="font-serif font-bold text-sm text-slate-800 leading-tight">{rep.nomeFantasia || rep.razaoSocial}</h5>
+                          {rep.codigoComercial && <span className="text-[10px] font-mono text-emerald-700">Código: {rep.codigoComercial}</span>}
                           <p className="text-[10px] text-slate-400 mt-0.5 font-mono">{rep.cnpj}</p>
+                          {rep.cep && <p className="text-[10px] text-slate-500 font-mono">CEP: {rep.cep}</p>}
                         </div>
                       </div>
                       <span className="bg-emerald-50 text-emerald-800 text-[10px] font-mono font-bold px-2 py-0.5 rounded border border-emerald-100 shrink-0">
