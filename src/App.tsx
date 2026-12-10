@@ -18,7 +18,7 @@ import {
   X as CloseIcon,
 } from 'lucide-react';
 import { formatarMoeda, getUserPermissions } from './utils';
-import { findCatalogCodeConflict, findEquivalentCatalogProduct, normalizeCatalogValue } from './productCatalogLogic.mjs';
+import { findCatalogCodeConflict, findEquivalentCatalogProduct, normalizeCatalogValue, resolveProductTenantId } from './productCatalogLogic.mjs';
 import {
   COMMERCIAL_CREATE_OFFLINE_MESSAGE,
   nextCommercialCode,
@@ -718,7 +718,14 @@ export default function App() {
     if (!currentUser || !getUserPermissions(currentUser).editarProdutos) {
       throw new Error('Seu usuário precisa ter permissão para visualizar e cadastrar produtos.');
     }
-    const targetEmpId = systemAdmin && activeEmpresaId === 'all' ? (empresas[0]?.id || '') : (currentUser?.empresaRepresentacaoId || activeEmpresaId);
+    const selectedRepresentada = representadas.find((item) => item.id === prod.representadaId);
+    const targetEmpId = resolveProductTenantId({
+      activeTenantId: activeEmpresaId,
+      userTenantId: currentUser?.empresaRepresentacaoId,
+      isSystemAdmin: systemAdmin,
+      representedTenantId: selectedRepresentada?.empresaRepresentacaoId || '',
+      representadaId: prod.representadaId || '',
+    });
     const withEmp = {
       ...prod,
       codigo: prod.codigo.trim().toUpperCase(),

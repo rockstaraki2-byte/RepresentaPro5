@@ -105,6 +105,8 @@ export interface Pedido {
   valorFreteManual?: number; // Valor informado manualmente para a opção por m³ nesta versão
   freteTarifaPorM3?: number; // Campo reservado para tarifa R$/m³ futura; não preenchido nesta versão
   freteVolumeM3?: number; // Campo reservado para volume futuro; não preenchido nesta versão
+  cubagemModo?: 'manual' | 'calculado';
+  volumeTotalM3?: number;
   percentualFrete?: number; // % caso opção seja percentual
   freteSomarNoTotal?: boolean; // Se o valor do frete é somado ao total final do pedido
   valorTotal: number;
@@ -125,6 +127,18 @@ export interface MetaVendas {
   metaMensal: number;
   anoMes: string; // Formato YYYY-MM
   empresaRepresentacaoId?: string; // Multi-tenant link
+}
+
+export interface PackageDimensions {
+  comprimento: number;
+  largura: number;
+  altura: number;
+  unidade: 'mm' | 'cm' | 'm';
+}
+
+export interface VariantPackageDimensions extends PackageDimensions {
+  cor?: string;
+  variacao?: string;
 }
 
 /** A tenant-scoped rule used to estimate and reconcile commissions. */
@@ -154,6 +168,8 @@ export interface Produto {
   empresaRepresentacaoId?: string; // Multi-tenant link
   cor?: string;           // Opções de cor
   variacao?: string;      // Variações/Tamanho
+  dimensoesEmbalagem?: PackageDimensions;
+  embalagensPorVariacao?: VariantPackageDimensions[];
   apelidos?: string[];    // Denominações alternativas usadas para localizar o produto
   fotoUrl?: string;       // Foto compactada em data URI para uso no pedido e no PDF
 }

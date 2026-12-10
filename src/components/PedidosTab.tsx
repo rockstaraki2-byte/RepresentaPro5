@@ -8,9 +8,11 @@ import CatalogViewerModal from './CatalogViewerModal';
 import { getPdfFromIndexedDB } from '../lib/pdfStorage';
 import { auth } from '../firebase';
 import type { OrderTextDraft } from '../orderTextDraft';
+import { buildOrderEmailGreeting, buildOrderEmailMailtoUrl, createOrderEmailPayload, fetchAuthorizedOrderPdf, measureSerializedRequestBytes, MAX_ORDER_EMAIL_REQUEST_BYTES, orderEmailSendFailureMessage, safeOrderEmailPdfFilename } from '../orderEmailClientLogic.mjs';
 import { buildOrderItemFromProduct, findEquivalentCatalogProduct, getCatalogSearchMatches, matchesSearch, suggestCatalogProductCode } from '../productCatalogLogic.mjs';
 import { buildOrderFreightFields, calculateOrderFreightValue, calculateOrderTotal, formatOrderFreightCopyText, getOrderFreightInputValue, getOrderFreightModeLabel, type OrderFreightOption } from '../orderFreightLogic';
 import { shouldShowRepresentadaEmailInOrderCopy } from '../orderCopyLogic';
+import { buildOrderCubageFields, calculateOrderCubage, formatVolumeM3, MANUAL_CUBAGE_VALIDATION_MESSAGE, parseBrazilianDecimal } from '../orderCubageLogic.mjs';
 
 const normalizeSearchText = (value: string) =>
   value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
@@ -212,6 +214,11 @@ export default function PedidosTab({
   const [percentualFrete, setPercentualFrete] = useState<number | ''>('');
   const [valorFreteInput, setValorFreteInput] = useState<number | ''>('');
   const [freteSomarNoTotal, setFreteSomarNoTotal] = useState<boolean>(true);
+  const [cubagemModo, setCubagemModo] = useState<'' | 'manual' | 'calculado'>('');
+  const [volumeCubagemInput, setVolumeCubagemInput] = useState('');
+  const [cubagemNeedsRecalculation, setCubagemNeedsRecalculation] = useState(false);
+  const [cubagemError, setCubagemError] = useState('');
+  const [cubagemMessage, setCubagemMessage] = useState('');
 
   // Item form states
   const [selectedProdutoId, setSelectedProdutoId] = useState('');
@@ -226,6 +233,14 @@ export default function PedidosTab({
   const [isCreatingOrderProduct, setIsCreatingOrderProduct] = useState(false);
   const [orderProductCreateError, setOrderProductCreateError] = useState('');
   const [newOrderProductDraft, setNewOrderProductDraft] = useState<NewOrderProductDraft | null>(null);
+
+  const markCubageStaleAfterItemChange = () => {
+    if (cubagemModo === 'calculado') {
+      setCubagemNeedsRecalculation(true);
+      setCubagemMessage('Os itens mudaram desde o último cálculo. Recalcule para atualizar o volume salvo.');
+      setCubagemError('');
+    }
+  };
 
   // Recommendations logic based on client + represented purchase history
   const recomendacoes = useMemo(() => {
@@ -329,6 +344,13 @@ export default function PedidosTab({
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [emailSuccess, setEmailSuccess] = useState(false);
   const [emailFallbackOpened, setEmailFallbackOpened] = useState(false);
+  const [emailFallbackLocked, setEmailFallbackLocked] = useState(false);
+  const [emailFallbackDraftBlocked, setEmailFallbackDraftBlocked] = useState(false);
+  const [emailFallbackMessage, setEmailFallbackMessage] = useState('');
+  const [emailFallbackDownloadError, setEmailFallbackDownloadError] = useState('');
+  const [isDownloadingEmailPdf, setIsDownloadingEmailPdf] = useState(false);
+  const [downloadingOrderPdfId, setDownloadingOrderPdfId] = useState<string | null>(null);
+  const [orderPdfDownloadError, setOrderPdfDownloadError] = useState<{ orderId: string; message: string } | null>(null);
   const [emailMarkWarning, setEmailMarkWarning] = useState('');
   const [recipientType, setRecipientType] = useState<'cliente' | 'fornecedor' | 'ambos'>('cliente');
   const [whatsappModalPedido, setWhatsappModalPedido] = useState<Pedido | null>(null);
@@ -488,6 +510,7 @@ export default function PedidosTab({
     setTipoFaturamento(matchedClient?.tipoFaturamento || 'Nf 100%');
     setComissaoPercentual(matchedRepresented?.comissaoPadrao ?? 5);
     setStatus('Rascunho');
+    markCubageStaleAfterItemChange();
     setItens(parsedOrderTextDraft.itens.map((item, index) => {
       const product = matchedProducts[index];
       const price = item.precoUnitario ?? product?.precoVenda ?? 0;
@@ -553,6 +576,7 @@ export default function PedidosTab({
     }
 
     if (editingItemId) {
+      markCubageStaleAfterItemChange();
       setItens(itens.map(it => it.id === editingItemId ? {
         ...it,
         produtoId: selectedProdutoId || it.produtoId,
@@ -565,6 +589,7 @@ export default function PedidosTab({
         totalItem: qty * itemPreco
       } : it));
     } else {
+      markCubageStaleAfterItemChange();
       const novoItem: OrderItem = {
         id: `item-${Date.now()}-${Math.random().toString(36).substring(5)}`,
         produtoId: selectedProdutoId || undefined,
@@ -663,6 +688,7 @@ export default function PedidosTab({
         preco: price,
       }, itemId);
 
+      markCubageStaleAfterItemChange();
       setItens((current) => {
         if (editingItemId && current.some((item) => item.id === editingItemId)) {
           return current.map((item) => item.id === editingItemId ? orderItem : item);
@@ -701,6 +727,7 @@ export default function PedidosTab({
   };
 
   const handleRemoveItem = (id: string) => {
+    markCubageStaleAfterItemChange();
     setItens(itens.filter(it => it.id !== id));
   };
 
@@ -729,6 +756,11 @@ export default function PedidosTab({
     setPercentualFrete('');
     setValorFreteInput('');
     setFreteSomarNoTotal(true);
+    setCubagemModo('');
+    setVolumeCubagemInput('');
+    setCubagemNeedsRecalculation(false);
+    setCubagemError('');
+    setCubagemMessage('');
     setValidationError(null);
     setIsFormOpen(false);
   };
@@ -752,6 +784,11 @@ export default function PedidosTab({
     setPercentualFrete(p.percentualFrete !== undefined ? p.percentualFrete : '');
     setValorFreteInput(getOrderFreightInputValue(p));
     setFreteSomarNoTotal(p.freteSomarNoTotal !== undefined ? p.freteSomarNoTotal : true);
+    setCubagemModo(p.cubagemModo || '');
+    setVolumeCubagemInput(p.volumeTotalM3 !== undefined ? String(p.volumeTotalM3).replace('.', ',') : '');
+    setCubagemNeedsRecalculation(false);
+    setCubagemError('');
+    setCubagemMessage(p.volumeTotalM3 !== undefined ? 'Volume salvo do pedido. Ele não muda com alterações no catálogo até um recálculo explícito.' : '');
     setValidationError(null);
     setIsFormOpen(true);
   };
@@ -804,6 +841,10 @@ export default function PedidosTab({
     return formatOrderFreightCopyText(p, formatarMoeda);
   };
 
+  const getOrderCubageText = (p: Pedido) => p.volumeTotalM3 !== undefined && Number.isFinite(p.volumeTotalM3)
+    ? `${formatVolumeM3(p.volumeTotalM3)} m³`
+    : '';
+
   const handleOpenEmailModal = (p: Pedido) => {
     const cli = clientes.find(c => c.id === p.clienteId);
     const rep = representadas.find(r => r.id === p.representadaId);
@@ -811,14 +852,19 @@ export default function PedidosTab({
     const itemsList = buildOrderCopyItemsText(p.itens);
     const fatType = p.tipoFaturamento || cli?.tipoFaturamento || 'Nota Fiscal';
     const freteTxt = getOrderFreightText(p);
+    const cubageLine = getOrderCubageText(p) ? `\nVolume total: ${getOrderCubageText(p)}` : '';
     
     setEmailPedido(p);
     setRecipientType('cliente');
     setEmailRecipient(cli?.email || '');
     setEmailSubject(`Pedido de Venda #${p.numeroPedido} - ${rep?.nomeFantasia || 'Representada'}`);
-    setEmailBody(`Prezado(a) ${cli?.contato || 'Cliente'},\n\nSegue a cópia digital do Pedido de Venda #${p.numeroPedido}.\n\nTipo de Faturamento: ${fatType === 'Notinha' ? 'Notinha (Sem NF)' : 'Nota Fiscal'}\nFrete: ${freteTxt}\nStatus: ${p.status}\n\n*Itens do Pedido:*\n${itemsList}\n\nResumo Financeiro:\nSubtotal Produtos: ${formatarMoeda(p.valorSubtotal || p.valorTotal)}\nValor Total: ${formatarMoeda(p.valorTotal)}\n\nQualquer dúvida, estamos à disposição.\n\nAtenciosamente,\nRepresentação Comercial`);
+    setEmailBody(`${buildOrderEmailGreeting('cliente', cli?.contato, rep?.contato)},\n\nSegue a cópia digital do Pedido de Venda #${p.numeroPedido}.\n\nTipo de Faturamento: ${fatType === 'Notinha' ? 'Notinha (Sem NF)' : 'Nota Fiscal'}\nFrete: ${freteTxt}${cubageLine}\nStatus: ${p.status}\n\n*Itens do Pedido:*\n${itemsList}\n\nResumo Financeiro:\nSubtotal Produtos: ${formatarMoeda(p.valorSubtotal || p.valorTotal)}\nValor Total: ${formatarMoeda(p.valorTotal)}\n\nQualquer dúvida, estamos à disposição.\n\nAtenciosamente,\nRepresentação Comercial`);
     setEmailSuccess(false);
     setEmailFallbackOpened(false);
+    setEmailFallbackLocked(false);
+    setEmailFallbackDraftBlocked(false);
+    setEmailFallbackMessage('');
+    setEmailFallbackDownloadError('');
     setEmailMarkWarning('');
   };
 
@@ -842,17 +888,11 @@ export default function PedidosTab({
     const itemsList = buildOrderCopyItemsText(emailPedido.itens);
     const fatType = emailPedido.tipoFaturamento || cli?.tipoFaturamento || 'Nota Fiscal';
     const freteTxt = getOrderFreightText(emailPedido);
+    const cubageLine = getOrderCubageText(emailPedido) ? `\nVolume total: ${getOrderCubageText(emailPedido)}` : '';
 
-    let greeting = 'Prezado(a) Cliente';
-    if (type === 'fornecedor') {
-      greeting = `Prezado(a) ${rep?.contato || 'Fornecedor'}`;
-    } else if (type === 'ambos') {
-      greeting = `Prezados,`;
-    } else {
-      greeting = `Prezado(a) ${cli?.contato || 'Cliente'}`;
-    }
+    const greeting = buildOrderEmailGreeting(type, cli?.contato, rep?.contato);
 
-    setEmailBody(`${greeting},\n\nSegue a cópia digital do Pedido de Venda #${emailPedido.numeroPedido}.\n\nTipo de Faturamento: ${fatType === 'Notinha' ? 'Notinha (Sem NF)' : 'Nota Fiscal'}\nFrete: ${freteTxt}\nStatus: ${emailPedido.status}\n\n*Itens do Pedido:*\n${itemsList}\n\nResumo Financeiro:\nSubtotal Produtos: ${formatarMoeda(emailPedido.valorSubtotal || emailPedido.valorTotal)}\nValor Total: ${formatarMoeda(emailPedido.valorTotal)}\n\nQualquer dúvida, estamos à disposição.\n\nAtenciosamente,\nRepresentação Comercial`);
+    setEmailBody(`${greeting},\n\nSegue a cópia digital do Pedido de Venda #${emailPedido.numeroPedido}.\n\nTipo de Faturamento: ${fatType === 'Notinha' ? 'Notinha (Sem NF)' : 'Nota Fiscal'}\nFrete: ${freteTxt}${cubageLine}\nStatus: ${emailPedido.status}\n\n*Itens do Pedido:*\n${itemsList}\n\nResumo Financeiro:\nSubtotal Produtos: ${formatarMoeda(emailPedido.valorSubtotal || emailPedido.valorTotal)}\nValor Total: ${formatarMoeda(emailPedido.valorTotal)}\n\nQualquer dúvida, estamos à disposição.\n\nAtenciosamente,\nRepresentação Comercial`);
   };
 
   const buildWhatsAppMessageText = (p: Pedido) => {
@@ -866,6 +906,7 @@ export default function PedidosTab({
     }
 
     const subtotalMercadorias = p.valorSubtotal || p.itens.reduce((sum, item) => sum + item.totalItem, 0);
+    const cubageLine = getOrderCubageText(p) ? `\nVolume total: ${getOrderCubageText(p)}` : '';
     const userName = formatUserNameClean(currentUser);
     const empresaNome = empresaRepresentacao?.nomeFantasia || empresaRepresentacao?.razaoSocial || 'Representação Comercial';
 
@@ -875,7 +916,7 @@ Itens do pedido
 ${itemsList}
 
 Valor total: ${formatarMoeda(p.valorTotal)}
-Valor frete: ${freteValText}
+Valor frete: ${freteValText}${cubageLine}
 Valor mercadorias: ${formatarMoeda(subtotalMercadorias)}
 
 Att, ${userName}
@@ -887,91 +928,131 @@ ${empresaNome}`;
     setWhatsappModalPedido(p);
   };
 
+  const downloadOrderPdfFromServer = async (pedido: Pedido) => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) throw new Error('Sua sessão expirou. Entre novamente para baixar o PDF.');
+    const idToken = await currentUser.getIdToken();
+    const blob = await fetchAuthorizedOrderPdf({ orderId: pedido.id, idToken });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = safeOrderEmailPdfFilename(pedido.numeroPedido);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleDownloadOrderPdf = async (pedido: Pedido) => {
+    setDownloadingOrderPdfId(pedido.id);
+    setOrderPdfDownloadError(null);
+    try {
+      await downloadOrderPdfFromServer(pedido);
+    } catch (error) {
+      setOrderPdfDownloadError({
+        orderId: pedido.id,
+        message: error instanceof Error ? error.message : 'Não foi possível baixar o PDF autorizado do pedido.',
+      });
+    } finally {
+      setDownloadingOrderPdfId(null);
+    }
+  };
+
   const handleSendEmail = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!emailPedido) return;
     setIsSendingEmail(true);
     try {
       if (emailFallbackOpened) {
+        const confirmedManualSend = confirm('Você concluiu o envio manual do e-mail e deseja registrar essa confirmação no pedido?');
+        if (!confirmedManualSend) return;
         try {
           await markPedidoAsSent(emailPedido, 'E-mail');
           setEmailSuccess(true);
           setEmailFallbackOpened(false);
           setTimeout(() => setEmailPedido(null), 1800);
         } catch (error) {
-          console.error('Não foi possível registrar o envio por e-mail:', error);
           alert('Não foi possível registrar o envio. Confira sua conexão e tente novamente.');
         }
         return;
       }
 
-      const cli = clientes.find(c => c.id === emailPedido.clienteId);
-      const rep = representadas.find(r => r.id === emailPedido.representadaId);
-      
-      // Generate the PDF without saving/downloading in browser
-      const { gerarPedidoPDF } = await import('../lib/pdfGenerator');
-      const doc = gerarPedidoPDF(getPedidoWithPhotos(emailPedido), cli, rep, empresaRepresentacao, true);
-      const blob = doc.output('blob');
-      
-      const blobToBase64 = (b: Blob): Promise<string> => {
-        return new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onloadend = () => resolve(reader.result as string);
-          reader.onerror = reject;
-          reader.readAsDataURL(b);
-        });
-      };
-      
-      const dataUri = await blobToBase64(blob);
-      const parts = dataUri.split(',');
-      const pdfBase64 = parts[1] || parts[0];
-      const pdfFilename = `Pedido_${emailPedido.numeroPedido}_${rep?.nomeFantasia || 'Venda'}.pdf`;
+      if (emailFallbackLocked) return;
 
-      const response = await fetch('/api/email/send', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          to: emailRecipient,
-          subject: emailSubject,
-          body: emailBody,
-          attachment: pdfBase64,
-          attachmentName: pdfFilename,
-          fromName: empresaRepresentacao?.nomeFantasia || 'RepresentaPRO',
-        }),
+      const currentUser = auth.currentUser;
+      if (!currentUser) throw new Error('Sua sessão expirou. Entre novamente ou use o e-mail manual.');
+      const idToken = await currentUser.getIdToken();
+      const payload = createOrderEmailPayload({
+        orderId: emailPedido.id,
+        recipientType,
+        subject: emailSubject,
+        body: emailBody,
       });
+      const payloadBytes = measureSerializedRequestBytes(payload);
+      if (payloadBytes > MAX_ORDER_EMAIL_REQUEST_BYTES) {
+        throw Object.assign(new Error('A mensagem excede o limite seguro. Reduza o texto e tente novamente ou use o rascunho manual.'), { status: 413 });
+      }
+
+      let response: Response;
+      try {
+        response = await fetch('/api/email/send', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify(payload),
+        });
+      } catch {
+        throw Object.assign(new Error(orderEmailSendFailureMessage({ failureReason: 'transient', uncertain: true })), { uncertain: true });
+      }
 
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.error || 'Falha ao enviar e-mail através do servidor.');
+        const message = orderEmailSendFailureMessage({
+          failureReason: errData.failureReason,
+          status: response.status,
+          uncertain: errData.uncertain === true,
+        });
+        throw Object.assign(new Error(message), {
+          status: response.status,
+          uncertain: errData.uncertain === true,
+          failureReason: errData.failureReason,
+        });
       }
 
       try {
         await markPedidoAsSent(emailPedido, 'E-mail');
       } catch (error) {
-        console.error('E-mail enviado, mas a etiqueta não pôde ser salva:', error);
         setEmailMarkWarning('O e-mail foi enviado, mas não foi possível salvar a etiqueta de envio.');
       }
+      setEmailFallbackLocked(false);
+      setEmailFallbackDraftBlocked(false);
+      setEmailFallbackMessage('');
+      setEmailFallbackDownloadError('');
       setEmailSuccess(true);
       setTimeout(() => {
         setEmailPedido(null);
       }, 1800);
     } catch (err: any) {
-      console.error('Erro ao enviar e-mail pelo servidor, usando fallback local:', err);
-      
-      // Fallback para link mailto: local caso esteja rodando sem backend ou credenciais não estejam configuradas
-      const mailtoUrl = `mailto:${encodeURIComponent(emailRecipient)}?subject=${encodeURIComponent(emailSubject)}&body=${encodeURIComponent(emailBody)}`;
-      const confirmMailto = confirm(
-        `${err.message || 'O servidor de e-mail do sistema não pôde ser alcançado.'}\n\n` +
-        'Deseja abrir o seu aplicativo de e-mail local (Outlook, Gmail, Apple Mail, etc.) para enviar o pedido diretamente?'
-      );
-      if (confirmMailto) {
-        window.open(mailtoUrl, '_blank');
-        setEmailFallbackOpened(true);
-      }
+      setEmailFallbackLocked(true);
+      setEmailFallbackDraftBlocked(err?.uncertain === true || err?.failureReason === 'partial-recipient');
+      setEmailFallbackMessage(typeof err?.message === 'string' ? err.message : 'O envio automático não foi concluído. Use o rascunho manual e anexe o PDF.');
     } finally {
       setIsSendingEmail(false);
+    }
+  };
+
+  const handleDownloadEmailPdf = async () => {
+    if (!emailPedido) return;
+    setIsDownloadingEmailPdf(true);
+    setEmailFallbackDownloadError('');
+    try {
+      await downloadOrderPdfFromServer(emailPedido);
+    } catch (error) {
+      setEmailFallbackDownloadError(error instanceof Error ? error.message : 'Não foi possível baixar o PDF do pedido.');
+    } finally {
+      setIsDownloadingEmailPdf(false);
     }
   };
 
@@ -987,6 +1068,14 @@ ${empresaNome}`;
       setValidationError('Adicione pelo menos um produto/item ao pedido.');
       return;
     }
+
+    const cubageResult = buildOrderCubageFields(cubagemModo, volumeCubagemInput, cubagemNeedsRecalculation);
+    if (cubageResult.error || !cubageResult.fields) {
+      setCubagemError(cubageResult.error || 'Informe ou calcule a cubagem do pedido.');
+      setValidationError(cubageResult.error || 'Informe ou calcule a cubagem do pedido.');
+      return;
+    }
+    setCubagemError('');
 
     if ((tipoFaturamento === 'Nf pauta' || tipoFaturamento === 'Nf Pauta') && (!percentualNfPauta || Number(percentualNfPauta) <= 0)) {
       setValidationError('Por favor, informe a porcentagem mínima de venda com Nota Fiscal (% NF Pauta).');
@@ -1032,6 +1121,7 @@ ${empresaNome}`;
       tipoFrete,
       percentualFrete: typeof percentualFrete === 'number' ? percentualFrete : parseFloat(String(percentualFrete)) || undefined,
       freteSomarNoTotal,
+      ...cubageResult.fields,
       valorTotal: totalFinal,
       comissaoPercentual: percComissao,
       valorComissao: valorComissaoCalculado,
@@ -1144,6 +1234,21 @@ ${empresaNome}`;
       && (!selectedRepForItem?.empresaRepresentacaoId || product.empresaRepresentacaoId === selectedRepForItem.empresaRepresentacaoId)
   );
   const produtosFiltradosRepresentada = catalogProducts.filter((product) => product.ativo);
+
+  const handleRecalculateCubage = () => {
+    const result = calculateOrderCubage(itens, catalogProducts);
+    if (result.errors.length > 0 || result.volumeM3 === null) {
+      setCubagemError(result.errors.join(' '));
+      setCubagemMessage('O volume salvo foi mantido; nenhum total parcial foi gravado.');
+      setCubagemNeedsRecalculation(true);
+      return;
+    }
+    setCubagemModo('calculado');
+    setVolumeCubagemInput(String(result.volumeM3).replace('.', ','));
+    setCubagemNeedsRecalculation(false);
+    setCubagemError('');
+    setCubagemMessage(`Cubagem recalculada pelos ${itens.length} item(ns) atuais.`);
+  };
 
   return (
     <div className="space-y-6">
@@ -1648,6 +1753,84 @@ ${empresaNome}`;
                           <span className="text-[10px] font-mono text-slate-400">
                             {tipoFrete === 'CIF' ? 'CIF: Incluso' : 'FOB: Cobrado à parte'}
                           </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Cubagem do pedido: independente do valor do frete em R$ */}
+                    <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3">
+                      <div>
+                        <label className="block text-xs font-mono uppercase text-slate-700 font-bold">Volume total do pedido</label>
+                        <p className="mt-1 text-[10px] text-slate-500">Informe o total em m³ ou calcule pela embalagem cadastrada de cada SKU/variante. Isso não altera o frete em R$ nem o total financeiro.</p>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                        <div className="space-y-1">
+                          <label className="block text-[10px] font-mono uppercase text-slate-500">Modo da cubagem</label>
+                          <select
+                            value={cubagemModo}
+                            onChange={(event) => {
+                              const mode = event.target.value as '' | 'manual' | 'calculado';
+                              setCubagemModo(mode);
+                              setCubagemError('');
+                              if (mode === 'calculado') {
+                                setCubagemNeedsRecalculation(true);
+                                setCubagemMessage('Clique em “Recalcular” para calcular pelos itens atuais.');
+                              } else if (mode === 'manual') {
+                                setCubagemNeedsRecalculation(false);
+                                setCubagemMessage('Digite o volume total em m³.');
+                              } else {
+                                setVolumeCubagemInput('');
+                                setCubagemNeedsRecalculation(false);
+                                setCubagemMessage('');
+                              }
+                            }}
+                            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 focus:border-emerald-600 focus:outline-none"
+                          >
+                            <option value="">Não informar</option>
+                            <option value="manual">Digitar volume total</option>
+                            <option value="calculado">Calcular pelas embalagens</option>
+                          </select>
+                        </div>
+                        {cubagemModo === 'manual' && (
+                          <div className="space-y-1">
+                            <label className="block text-[10px] font-mono uppercase text-slate-500">Volume total (m³)</label>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              placeholder="Ex.: 1,250"
+                              value={volumeCubagemInput}
+                              onChange={(event) => {
+                                const value = event.target.value;
+                                setVolumeCubagemInput(value);
+                                const parsed = parseBrazilianDecimal(value);
+                                setCubagemError(parsed !== null && parsed <= 0 ? MANUAL_CUBAGE_VALIDATION_MESSAGE : '');
+                              }}
+                              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono font-bold text-slate-800 focus:border-emerald-600 focus:outline-none"
+                            />
+                          </div>
+                        )}
+                        {cubagemModo === 'calculado' && (
+                          <div className="space-y-1">
+                            <label className="block text-[10px] font-mono uppercase text-slate-500">Volume total calculado</label>
+                            <div className="flex min-h-[36px] items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                              <strong className="text-xs font-mono text-slate-800">
+                                {volumeCubagemInput ? `${formatVolumeM3(parseBrazilianDecimal(volumeCubagemInput) ?? 0)} m³` : 'Ainda não calculado'}
+                              </strong>
+                              <button
+                                type="button"
+                                onClick={handleRecalculateCubage}
+                                className="shrink-0 rounded-md bg-emerald-600 px-2.5 py-1.5 text-[10px] font-bold text-white hover:bg-emerald-700"
+                              >
+                                Recalcular
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                      {cubagemMessage && <p className="text-[10px] text-slate-500">{cubagemMessage}</p>}
+                      {cubagemError && (
+                        <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[10px] leading-relaxed text-amber-900">
+                          {cubagemError}
                         </div>
                       )}
                     </div>
@@ -2286,16 +2469,15 @@ ${empresaNome}`;
                           <Eye className="w-3.5 h-3.5" />
                         </button>
                         <button 
-                          onClick={async () => {
-                            const cli = clientes.find(c => c.id === p.clienteId);
-                            const rep = representadas.find(r => r.id === p.representadaId);
-                            const { gerarPedidoPDF } = await import('../lib/pdfGenerator');
-                            gerarPedidoPDF(getPedidoWithPhotos(p), cli, rep, empresaRepresentacao);
-                          }}
-                          className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-slate-50 rounded transition-colors cursor-pointer"
-                          title="Baixar Pedido (PDF)"
+                          onClick={() => handleDownloadOrderPdf(p)}
+                          disabled={downloadingOrderPdfId !== null}
+                          aria-label={downloadingOrderPdfId === p.id ? 'Gerando PDF do pedido' : 'Baixar Pedido (PDF)'}
+                          className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-slate-50 rounded transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                          title={downloadingOrderPdfId === p.id ? 'Gerando PDF...' : 'Baixar Pedido (PDF)'}
                         >
-                          <Printer className="w-3.5 h-3.5" />
+                          {downloadingOrderPdfId === p.id
+                            ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            : <Printer className="w-3.5 h-3.5" />}
                         </button>
                         <button 
                           onClick={() => handleOpenEmailModal(p)}
@@ -2333,6 +2515,12 @@ ${empresaNome}`;
                     </div>
                   </div>
 
+                  {orderPdfDownloadError?.orderId === p.id && (
+                    <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-800">
+                      {orderPdfDownloadError.message}
+                    </p>
+                  )}
+
                   {/* Informações de Vendas */}
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs pt-1">
                     <div>
@@ -2359,6 +2547,12 @@ ${empresaNome}`;
                             <span>Frete ({getOrderFreightModeLabel(p)}):</span>
                           </span>
                           <span className="text-slate-700 font-bold">{formatarMoeda(p.valorFrete || 0)}</span>
+                        </div>
+                      )}
+                      {getOrderCubageText(p) && (
+                        <div className="flex justify-between font-mono text-[10px]">
+                          <span className="text-slate-400 uppercase tracking-wider">Volume:</span>
+                          <span className="text-slate-700 font-bold">{getOrderCubageText(p)}</span>
                         </div>
                       )}
                       <div className="flex justify-between items-center font-mono text-[10px] pt-1 border-t border-slate-200/60">
@@ -2494,9 +2688,9 @@ ${empresaNome}`;
                       <input
                         type="text"
                         required
-                        placeholder="cliente@email.com"
+                        placeholder="E-mail cadastrado no pedido"
                         value={emailRecipient}
-                        onChange={(e) => setEmailRecipient(e.target.value)}
+                        readOnly
                         className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-emerald-600 focus:bg-white text-slate-800"
                         disabled={isSendingEmail}
                       />
@@ -2532,27 +2726,50 @@ ${empresaNome}`;
                         <FileText className="w-5 h-5 text-emerald-600" />
                         <div className="text-left">
                           <p className="text-[11px] font-mono font-bold text-slate-700">Pedido_{emailPedido.numeroPedido}.pdf</p>
-                          <p className="text-[9px] text-slate-400">Documento PDF gerado automaticamente</p>
+                          <p className="text-[9px] text-slate-400">PDF gerado no servidor ao enviar ou baixar para anexar</p>
                         </div>
                       </div>
                       <span className="text-[9px] uppercase font-mono font-bold text-emerald-600 bg-white border border-emerald-100 px-1.5 py-0.5 rounded">
-                        Anexo
+                        PDF
                       </span>
                     </div>
 
-                    <div className="bg-amber-50 border border-amber-150 p-3 rounded-xl text-[11px] text-amber-800 leading-relaxed space-y-1">
-                      <p className="font-bold flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0"></span>
-                        Aviso de Configuração de E-mail:
-                      </p>
-                      <p>
-                        Para habilitar o envio automático em segundo plano, configure as chaves <strong className="font-mono">GMAIL_USER</strong> (seu e-mail Gmail) e <strong className="font-mono">GMAIL_APP_PASS</strong> (sua Senha de App do Google) na aba de <strong>Configurações (Secrets)</strong> do AI Studio. Caso contrário, o sistema abrirá o seu aplicativo local de e-mail como fallback seguro.
-                      </p>
+                    <div className="bg-emerald-50/70 border border-emerald-100 p-3 rounded-xl text-[11px] text-emerald-900 leading-relaxed">
+                      O envio automático usa o pedido e os destinatários cadastrados no servidor. O e-mail manual continua disponível como alternativa; abrir um rascunho ou baixar o PDF não registra o pedido como enviado.
                     </div>
+
+                    {emailFallbackMessage && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] leading-relaxed text-amber-900 space-y-2">
+                        <p>{emailFallbackMessage}</p>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={handleDownloadEmailPdf}
+                            disabled={isDownloadingEmailPdf}
+                            className="rounded-lg border border-amber-300 bg-white px-3 py-2 font-bold hover:bg-amber-100 disabled:opacity-60"
+                          >
+                            {isDownloadingEmailPdf ? 'Gerando PDF...' : 'Baixar PDF para anexar'}
+                          </button>
+                          {!emailFallbackDraftBlocked && <a
+                            href={buildOrderEmailMailtoUrl({ recipient: emailRecipient, subject: emailSubject, body: emailBody })}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={() => setEmailFallbackOpened(true)}
+                            className="rounded-lg border border-amber-300 bg-white px-3 py-2 font-bold hover:bg-amber-100"
+                          >
+                            Abrir rascunho de e-mail
+                          </a>}
+                        </div>
+                        {emailFallbackDownloadError && <p className="text-red-700">{emailFallbackDownloadError}</p>}
+                        {emailFallbackDraftBlocked
+                          ? <p>O envio pode ter sido aceito por alguns destinatários. O rascunho ficou bloqueado para evitar duplicidade; confira a pasta Enviados e contate somente quem não recebeu.</p>
+                          : <p>O rascunho não leva anexo automático: anexe o PDF baixado. O pedido só recebe a etiqueta depois de você confirmar o envio manual.</p>}
+                      </div>
+                    )}
 
                     {emailFallbackOpened && (
                       <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-[11px] leading-relaxed text-emerald-800">
-                        Depois de concluir o envio no seu aplicativo de e-mail, clique em <strong>Marcar como enviado</strong> para registrar a etiqueta no pedido.
+                        Depois de concluir o envio no seu aplicativo de e-mail, confirme no botão abaixo para registrar a etiqueta no pedido.
                       </div>
                     )}
 
@@ -2569,7 +2786,7 @@ ${empresaNome}`;
                       <button
                         type="submit"
                         className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2 rounded-lg text-xs font-bold transition-all shadow-md cursor-pointer flex items-center gap-1.5"
-                        disabled={isSendingEmail}
+                        disabled={isSendingEmail || (emailFallbackLocked && !emailFallbackOpened)}
                       >
                         {isSendingEmail ? (
                           <>
@@ -2579,7 +2796,7 @@ ${empresaNome}`;
                         ) : (
                           <>
                             <Send className="w-3.5 h-3.5" />
-                            <span>{emailFallbackOpened ? 'Marcar como enviado' : 'Enviar por E-mail'}</span>
+                            <span>{emailFallbackOpened ? 'Confirmar envio manual' : emailFallbackLocked ? 'Envio automático bloqueado' : 'Enviar por Gmail'}</span>
                           </>
                         )}
                       </button>
@@ -2779,6 +2996,9 @@ ${empresaNome}`;
                           {formatOrderFreightCopyText(printPedido, formatarMoeda, 'Sem Frete')}
                         </strong>
                       </p>
+                      {getOrderCubageText(printPedido) && (
+                        <p className="text-slate-500">Volume total: <strong className="text-slate-800">{getOrderCubageText(printPedido)}</strong></p>
+                      )}
                       <p className="text-slate-500 mt-0.5">Status: <span className="font-bold text-emerald-700">{printPedido.status.toUpperCase()}</span></p>
                     </div>
                   </div>

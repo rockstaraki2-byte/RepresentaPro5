@@ -50,6 +50,7 @@ import {
 } from './productCatalogLogic.mjs';
 import type { ProductClaimStore, ProductClaimTransaction, ProductCodeClaim } from './productCatalogLogic.mjs';
 import { app, auth, isSystemAdminAccount } from './firebase-app';
+import { syncAuthenticatedProfileId } from './userProfileSync.mjs';
 
 export { app, auth, SYSTEM_ADMIN_EMAIL, isSystemAdminAccount } from './firebase-app';
 
@@ -243,11 +244,18 @@ export async function resolveUserProfile(user: FirebaseUser): Promise<Usuario> {
   try {
     const uidSnapshot = await readDocument(uidRef);
     if (uidSnapshot.exists()) {
-      const profile = toUserProfile(uidSnapshot.data(), user.uid);
+      const storedProfile = uidSnapshot.data();
+      const profile = toUserProfile(storedProfile, user.uid);
       if (!profile.ativo || profile.email.toLowerCase() !== user.email.toLowerCase()) {
         throw new Error('Este acesso está inativo ou não corresponde ao e-mail autenticado.');
       }
-      return profile;
+      const synchronizedProfile = await syncAuthenticatedProfileId(user.uid, storedProfile, async (patch) => {
+        // Keep offline sessions usable; the online auth listener retries this
+        // narrow repair when connectivity returns.
+        if (isBrowserOffline()) return;
+        await updateDoc(uidRef, patch);
+      });
+      return toUserProfile(synchronizedProfile, user.uid);
     }
 
     const matchingProfiles = await readQuery(
@@ -698,11 +706,12 @@ export async function getUsuarios(scope: TenantScope, currentUser: Usuario, canM
 
 export async function saveUsuario(user: Usuario): Promise<void> {
   try {
-    const clean = { ...user } as Record<string, unknown>;
+    const documentId = user.id;
+    const clean = { ...user, id: documentId } as Record<string, unknown>;
     delete clean.senha;
     delete clean.gmailUser;
     delete clean.gmailAppPass;
-    await setDoc(doc(db, 'usuarios', user.id), removeUndefinedFields(clean));
+    await setDoc(doc(db, 'usuarios', documentId), removeUndefinedFields(clean));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'usuarios');
   }

@@ -17,6 +17,7 @@ import {
   query,
   runTransaction,
   setDoc,
+  serverTimestamp,
   updateDoc,
   where,
 } from 'firebase/firestore';
@@ -198,6 +199,8 @@ beforeEach(async () => {
     const db = context.firestore();
     await setDoc(doc(db, 'usuarios', 'admin-a'), profile('admin-a', 'admin-a@example.com', 'tenant-a', 'Administrador'));
     await setDoc(doc(db, 'usuarios', 'seller-a-uid'), profile('seller-a-uid', 'seller-a@example.com', 'tenant-a', 'Vendedor', { verTodasVendas: false }));
+    await setDoc(doc(db, 'usuarios', 'seller-order-editor-uid'), profile('seller-order-editor-uid', 'seller-order-editor@example.com', 'tenant-a', 'Vendedor', { editarPedidos: true, verTodasVendas: true }));
+    await setDoc(doc(db, 'usuarios', 'seller-no-order-edit-uid'), profile('seller-no-order-edit-uid', 'seller-no-order-edit@example.com', 'tenant-a', 'Vendedor', { editarPedidos: false, verTodasVendas: true }));
     await setDoc(doc(db, 'usuarios', 'product-creator-uid'), profile('product-creator-uid', 'product-creator@example.com', 'tenant-a', 'Vendedor', { verProdutos: true, editarProdutos: true }));
     await setDoc(doc(db, 'usuarios', 'no-product-view-uid'), profile('no-product-view-uid', 'no-product-view@example.com', 'tenant-a', 'Vendedor', { verProdutos: false, editarProdutos: true }));
     await setDoc(doc(db, 'usuarios', 'manager-a-uid'), profile('manager-a-uid', 'manager-a@example.com', 'tenant-a', 'Vendedor', { gerenciarUsuarios: true }));
@@ -215,7 +218,29 @@ beforeEach(async () => {
     await setDoc(doc(db, 'produtos', 'product-b'), { id: 'product-b', empresaRepresentacaoId: 'tenant-b', representadaId: 'rep-b' });
     await setDoc(doc(db, 'pedidos', 'order-seller-a'), order('order-seller-a', 'tenant-a', 'seller-a-uid'));
     await setDoc(doc(db, 'pedidos', 'order-seller-b'), order('order-seller-b', 'tenant-a', 'someone-else'));
+    await setDoc(doc(db, 'pedidos', 'order-created-by-another'), {
+      ...order('order-created-by-another', 'tenant-a', 'seller-b-uid'),
+      itens: [{ id: 'item-original', descricao: 'Produto existente', quantidade: 1, precoUnitario: 100, totalItem: 100 }],
+      valorSubtotal: 100,
+      valorTotal: 100,
+      valorComissao: 5,
+    });
     await setDoc(doc(db, 'pedidos', 'order-tenant-b'), order('order-tenant-b', 'tenant-b', 'other-uid'));
+    await setDoc(doc(db, 'pedidos', 'order-representative-a'), {
+      ...order('order-representative-a', 'tenant-a', 'rep-a-uid'),
+      itens: [{ id: 'item-existing', descricao: 'Produto anterior', quantidade: 1, precoUnitario: 20, totalItem: 20 }],
+      valorSubtotal: 20,
+      valorTotal: 20,
+      valorComissao: 1,
+    });
+    await setDoc(doc(db, 'pedidos', 'order-representative-fractional'), {
+      ...order('order-representative-fractional', 'tenant-a', 'rep-a-uid'),
+      itens: [{ id: 'item-fractional-existing', descricao: 'Produto anterior', quantidade: 1, precoUnitario: 100, totalItem: 100 }],
+      valorSubtotal: 100,
+      valorTotal: 100,
+      comissaoPercentual: 1,
+      valorComissao: 1,
+    });
     await setDoc(doc(db, 'leads', 'lead-seller-a'), lead('lead-seller-a', 'tenant-a', 'seller-a-uid'));
     await setDoc(doc(db, 'leads', 'lead-seller-b'), lead('lead-seller-b', 'tenant-a', 'someone-else'));
     await setDoc(doc(db, 'leads', 'lead-tenant-b'), lead('lead-tenant-b', 'tenant-b', 'other-uid'));
@@ -434,6 +459,36 @@ test('does not let a delegated user manager grant themselves more access', async
   }));
 });
 
+test('scopes email send limits by user and tenant after a user transfer', async () => {
+  const uid = 'seller-a-uid';
+  const db = environment.authenticatedContext(uid, {
+    email: 'seller-a@example.com', email_verified: true,
+  }).firestore();
+  const tenantAId = `user-${uid}__tenant-tenant-a`;
+  const tenantBId = `user-${uid}__tenant-tenant-b`;
+  const control = (tenantId, hash) => ({
+    userId: uid,
+    empresaRepresentacaoId: tenantId,
+    rateWindowStartedAt: serverTimestamp(),
+    rateCount: 1,
+    idempotencyWindowStartedAt: serverTimestamp(),
+    requestKeys: { [hash]: true },
+  });
+
+  await assertSucceeds(setDoc(doc(db, 'emailSendLimits', tenantAId), control('tenant-a', 'a'.repeat(64))));
+  await assertSucceeds(getDoc(doc(db, 'emailSendLimits', tenantAId)));
+  await assertFails(setDoc(doc(db, 'emailSendLimits', tenantBId), control('tenant-a', 'b'.repeat(64))));
+
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await updateDoc(doc(context.firestore(), 'usuarios', uid), { empresaRepresentacaoId: 'tenant-b' });
+  });
+  const transferredDb = environment.authenticatedContext(uid, {
+    email: 'seller-a@example.com', email_verified: true,
+  }).firestore();
+  await assertFails(getDoc(doc(transferredDb, 'emailSendLimits', tenantAId)));
+  await assertSucceeds(setDoc(doc(transferredDb, 'emailSendLimits', tenantBId), control('tenant-b', 'c'.repeat(64))));
+});
+
 test('limits a seller to orders they created', async () => {
   const db = environment.authenticatedContext('seller-a-uid', {
     email: 'seller-a@example.com',
@@ -449,6 +504,231 @@ test('limits a seller to orders they created', async () => {
   assert.deepEqual(results.docs.map((item) => item.id), ['order-seller-a']);
   await assertFails(getDocs(query(collection(db, 'pedidos'), where('empresaRepresentacaoId', '==', 'tenant-a'))));
   await assertFails(getDoc(doc(db, 'pedidos', 'order-seller-b')));
+});
+
+test('validates cubage mode and volume consistently at the Firestore boundary', async () => {
+  const db = environment.authenticatedContext('admin-a', {
+    email: 'admin-a@example.com', email_verified: true,
+  }).firestore();
+  const createOrder = (id, cubage = {}) => setDoc(
+    doc(db, 'pedidos', id),
+    { ...order(id, 'tenant-a', 'admin-a'), ...cubage },
+  );
+
+  await assertSucceeds(createOrder('order-no-cubage'));
+  await assertSucceeds(createOrder('order-manual-cubage', { cubagemModo: 'manual', volumeTotalM3: 2.5 }));
+  await assertSucceeds(createOrder('order-calculated-cubage', { cubagemModo: 'calculado', volumeTotalM3: 3.6 }));
+
+  await assertFails(createOrder('order-negative-cubage', { cubagemModo: 'manual', volumeTotalM3: -0.1 }));
+  await assertFails(createOrder('order-zero-cubage', { cubagemModo: 'manual', volumeTotalM3: 0 }));
+  await assertFails(createOrder('order-text-cubage', { cubagemModo: 'manual', volumeTotalM3: '2.5' }));
+  await assertFails(createOrder('order-invalid-cubage-mode', { cubagemModo: 'automatico', volumeTotalM3: 2.5 }));
+  await assertFails(createOrder('order-empty-cubage-mode', { cubagemModo: '', volumeTotalM3: 2.5 }));
+  await assertFails(createOrder('order-mode-without-volume', { cubagemModo: 'manual' }));
+  await assertFails(createOrder('order-volume-without-mode', { volumeTotalM3: 2.5 }));
+
+  const updateRef = doc(db, 'pedidos', 'order-cubage-update');
+  await assertSucceeds(createOrder('order-cubage-update', { cubagemModo: 'manual', volumeTotalM3: 1.25 }));
+  await assertFails(updateDoc(updateRef, { volumeTotalM3: -1 }));
+  await assertFails(updateDoc(updateRef, { cubagemModo: 'invalido' }));
+  await assertSucceeds(updateDoc(updateRef, { cubagemModo: 'calculado', volumeTotalM3: 4.2 }));
+  const saved = await assertSucceeds(getDoc(updateRef));
+  assert.equal(saved.data().cubagemModo, 'calculado');
+  assert.equal(saved.data().volumeTotalM3, 4.2);
+});
+
+test('lets a representative save an item edit to their own order without changing commission controls', async () => {
+  const db = environment.authenticatedContext('rep-a-uid', {
+    email: 'rep-a@example.com',
+    email_verified: true,
+  }).firestore();
+  const orderRef = doc(db, 'pedidos', 'order-representative-a');
+  const existing = (await getDoc(orderRef)).data();
+  const updatedItem = { ...existing.itens[0], quantidade: 2, totalItem: 40 };
+  const item = {
+    id: 'item-new',
+    descricao: 'Produto fictício',
+    quantidade: 10,
+    precoUnitario: 14,
+    totalItem: 140,
+  };
+
+  // The app saves the complete edited order through setDoc, so this mirrors that write path.
+  await assertSucceeds(setDoc(orderRef, {
+    ...existing,
+    itens: [updatedItem, item],
+    valorSubtotal: 180,
+    valorTotal: 180,
+    valorComissao: 9,
+  }));
+  const saved = (await getDoc(orderRef)).data();
+  assert.equal(saved.itens.length, 2);
+  assert.equal(saved.itens[0].quantidade, 2);
+  assert.equal(saved.itens[1].quantidade, 10);
+  assert.equal(saved.valorTotal, 180);
+  assert.equal(saved.valorComissao, 9);
+
+  await assertFails(setDoc(orderRef, { ...saved, valorComissao: 80 }));
+  await assertFails(setDoc(orderRef, { ...saved, valorSubtotal: 80 }));
+  await assertFails(setDoc(orderRef, { ...saved, comissaoPercentual: 10 }));
+  await assertFails(setDoc(orderRef, { ...saved, statusComissao: 'Liberada' }));
+});
+
+test('lets a same-tenant seller with editarPedidos update another creator order and protects commission controls', async () => {
+  const db = environment.authenticatedContext('seller-order-editor-uid', {
+    email: 'seller-order-editor@example.com',
+    email_verified: true,
+  }).firestore();
+  const orderRef = doc(db, 'pedidos', 'order-created-by-another');
+  const existing = (await getDoc(orderRef)).data();
+  const subtotal = 150;
+  const savedOrder = {
+    ...existing,
+    itens: [
+      ...existing.itens,
+      { id: 'item-added-by-editor', descricao: 'Produto fictício novo', quantidade: 1, precoUnitario: 50, totalItem: 50 },
+    ],
+    valorSubtotal: subtotal,
+    valorTotal: subtotal,
+    valorComissao: subtotal * (existing.comissaoPercentual / 100),
+  };
+
+  assert.equal(existing.createdByUserId, 'seller-b-uid');
+  await assertSucceeds(setDoc(orderRef, savedOrder));
+  const saved = (await getDoc(orderRef)).data();
+  assert.equal(saved.itens.length, 2);
+  assert.equal(saved.createdByUserId, 'seller-b-uid');
+  assert.equal(saved.valorComissao, 7.5);
+
+  await assertFails(setDoc(orderRef, { ...saved, valorComissao: 7.6 }));
+  await assertFails(setDoc(orderRef, { ...saved, comissaoPercentual: 10 }));
+  await assertFails(setDoc(orderRef, { ...saved, statusComissao: 'Liberada' }));
+  await assertFails(setDoc(orderRef, { ...saved, empresaRepresentacaoId: 'tenant-b' }));
+  await assertFails(setDoc(orderRef, { ...saved, createdByUserId: 'seller-order-editor-uid' }));
+  await assertFails(setDoc(doc(db, 'pedidos', 'order-tenant-b'), {
+    ...order('order-tenant-b', 'tenant-b', 'other-uid'),
+    itens: [{ id: 'cross-tenant-item', descricao: 'Produto fictício', quantidade: 1, precoUnitario: 50, totalItem: 50 }],
+    valorSubtotal: 50,
+    valorTotal: 50,
+    valorComissao: 2.5,
+  }));
+});
+
+test('denies a same-tenant seller without editarPedidos from updating another creator order', async () => {
+  const db = environment.authenticatedContext('seller-no-order-edit-uid', {
+    email: 'seller-no-order-edit@example.com',
+    email_verified: true,
+  }).firestore();
+  const orderRef = doc(db, 'pedidos', 'order-created-by-another');
+  const existing = (await getDoc(orderRef)).data();
+
+  await assertFails(setDoc(orderRef, {
+    ...existing,
+    itens: [...existing.itens, { id: 'unauthorized-item', descricao: 'Produto fictício', quantidade: 1, precoUnitario: 50, totalItem: 50 }],
+    valorSubtotal: 150,
+    valorTotal: 150,
+    valorComissao: 7.5,
+  }));
+});
+
+test('lets an authenticated user repair only their UID profile id', async () => {
+  const uid = 'profile-repair-uid';
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), 'usuarios', uid), {
+      ...profile(uid, 'profile-repair@example.com', 'tenant-a', 'Vendedor', { editarPedidos: true }),
+      id: 'profile-repair@example.com',
+    });
+  });
+
+  const db = environment.authenticatedContext(uid, {
+    email: 'profile-repair@example.com',
+    email_verified: true,
+  }).firestore();
+  const profileRef = doc(db, 'usuarios', uid);
+
+  await assertFails(updateDoc(profileRef, { id: uid, role: 'Administrador' }));
+  await assertFails(updateDoc(profileRef, { id: uid, empresaRepresentacaoId: 'tenant-b' }));
+  await assertSucceeds(updateDoc(profileRef, { id: uid }));
+  const repaired = await assertSucceeds(getDoc(profileRef));
+  assert.equal(repaired.data().id, uid);
+  assert.equal(repaired.data().empresaRepresentacaoId, 'tenant-a');
+  assert.equal(repaired.data().role, 'Vendedor');
+});
+
+test('accepts fractional commission using the same calculation order as the order form', async () => {
+  const db = environment.authenticatedContext('rep-a-uid', {
+    email: 'rep-a@example.com',
+    email_verified: true,
+  }).firestore();
+  const orderRef = doc(db, 'pedidos', 'order-representative-fractional');
+  const existing = (await getDoc(orderRef)).data();
+  const subtotal = 123.45;
+  const percentage = 1;
+  const commissionUsedByForm = subtotal * (percentage / 100);
+  const commissionFromOldRuleGrouping = subtotal * percentage / 100;
+
+  assert.equal(commissionUsedByForm, 1.2345000000000002);
+  assert.equal(commissionFromOldRuleGrouping, 1.2345);
+  assert.notEqual(commissionUsedByForm, commissionFromOldRuleGrouping);
+
+  await assertSucceeds(setDoc(orderRef, {
+    ...existing,
+    itens: [{
+      id: 'item-fractional-new',
+      descricao: 'Produto fictício fracionário',
+      quantidade: 1,
+      precoUnitario: subtotal,
+      totalItem: subtotal,
+    }],
+    valorSubtotal: subtotal,
+    valorTotal: subtotal,
+    valorComissao: commissionUsedByForm,
+  }));
+
+  const saved = (await getDoc(orderRef)).data();
+  assert.equal(saved.valorComissao, commissionUsedByForm);
+  assert.equal(saved.itens[0].totalItem, subtotal);
+
+  // Keep exact validation: the result from the old grouping remains invalid.
+  await assertFails(setDoc(orderRef, {
+    ...saved,
+    valorComissao: commissionFromOldRuleGrouping,
+  }));
+});
+
+test('denies a representative from another tenant editing an order', async () => {
+  const db = environment.authenticatedContext('rep-a-uid', {
+    email: 'rep-a@example.com',
+    email_verified: true,
+  }).firestore();
+  const orderRef = doc(db, 'pedidos', 'order-tenant-b');
+
+  await assertFails(setDoc(orderRef, {
+    ...order('order-tenant-b', 'tenant-b', 'other-uid'),
+    itens: [{ id: 'cross-tenant-item', descricao: 'Produto fictício', quantidade: 1, precoUnitario: 50, totalItem: 50 }],
+    valorSubtotal: 50,
+    valorTotal: 50,
+    valorComissao: 2.5,
+  }));
+});
+
+test('keeps tenant administrator updates allowed for another user order', async () => {
+  const db = environment.authenticatedContext('admin-a', {
+    email: 'admin-a@example.com',
+    email_verified: true,
+  }).firestore();
+  const orderRef = doc(db, 'pedidos', 'order-representative-a');
+  const existing = (await getDoc(orderRef)).data();
+
+  await assertSucceeds(setDoc(orderRef, {
+    ...existing,
+    itens: [{ id: 'admin-item', descricao: 'Produto fictício', quantidade: 2, precoUnitario: 30, totalItem: 60 }],
+    valorSubtotal: 60,
+    valorTotal: 60,
+    comissaoPercentual: 8,
+    valorComissao: 4.8,
+    statusComissao: 'Liberada',
+  }));
 });
 
 test('persists the manually entered por m³ freight fields on an order', async () => {
@@ -912,5 +1192,73 @@ test('product editing and creation require both view and edit permissions', asyn
       productId,
       codigo: 'NO-VIEW-002',
     });
+  }));
+});
+
+test('email send quota is owner-only and cannot be reset or exceeded inside its fixed window', async () => {
+  const controlId = 'user-seller-a-uid__tenant-tenant-a';
+  const db = environment.authenticatedContext('seller-a-uid', {
+    email: 'seller-a@example.com', email_verified: true,
+  }).firestore();
+  const controlRef = doc(db, 'emailSendLimits', controlId);
+  const keys = {};
+  for (let index = 0; index < 5; index += 1) keys[String(index).padStart(64, 'a')] = true;
+
+  await assertSucceeds(setDoc(controlRef, {
+    userId: 'seller-a-uid',
+    empresaRepresentacaoId: 'tenant-a',
+    rateWindowStartedAt: serverTimestamp(),
+    rateCount: 1,
+    idempotencyWindowStartedAt: serverTimestamp(),
+    requestKeys: { [Object.keys(keys)[0]]: true },
+  }));
+
+  for (let count = 2; count <= 5; count += 1) {
+    const snapshot = await getDoc(controlRef);
+    const currentKeys = snapshot.data().requestKeys;
+    currentKeys[Object.keys(keys)[count - 1]] = true;
+    await assertSucceeds(updateDoc(controlRef, {
+      rateCount: count,
+      requestKeys: currentKeys,
+      rateWindowStartedAt: snapshot.data().rateWindowStartedAt,
+      idempotencyWindowStartedAt: serverTimestamp(),
+    }));
+  }
+
+  const capped = await getDoc(controlRef);
+  const sixthKeySet = { ...capped.data().requestKeys, ['f'.repeat(64)]: true };
+  await assertFails(updateDoc(controlRef, {
+    rateCount: 6,
+    requestKeys: sixthKeySet,
+    rateWindowStartedAt: capped.data().rateWindowStartedAt,
+    idempotencyWindowStartedAt: capped.data().idempotencyWindowStartedAt,
+  }));
+
+  await assertFails(updateDoc(controlRef, {
+    rateCount: 1,
+    requestKeys: { ['f'.repeat(64)]: true },
+    rateWindowStartedAt: serverTimestamp(),
+    idempotencyWindowStartedAt: capped.data().idempotencyWindowStartedAt,
+  }));
+
+  const otherUserDb = environment.authenticatedContext('admin-a', {
+    email: 'admin-a@example.com', email_verified: true,
+  }).firestore();
+  await assertFails(getDoc(doc(otherUserDb, 'emailSendLimits', controlId)));
+  await assertFails(deleteDoc(controlRef));
+});
+
+test('email send quota cannot be created for another tenant', async () => {
+  const controlId = 'user-seller-a-uid__tenant-tenant-a';
+  const db = environment.authenticatedContext('seller-a-uid', {
+    email: 'seller-a@example.com', email_verified: true,
+  }).firestore();
+  await assertFails(setDoc(doc(db, 'emailSendLimits', controlId), {
+    userId: 'seller-a-uid',
+    empresaRepresentacaoId: 'tenant-b',
+    rateWindowStartedAt: serverTimestamp(),
+    rateCount: 1,
+    idempotencyWindowStartedAt: serverTimestamp(),
+    requestKeys: { ['a'.repeat(64)]: true },
   }));
 });

@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   buildOrderItemFromProduct,
   createProductWithClaims,
+  resolveProductTenantId,
   findEquivalentCatalogProduct,
   getCatalogSearchMatches,
   matchesSearch,
@@ -14,6 +15,22 @@ const products = [
   { id: 'p-1', codigo: 'NOVO-001', nome: 'Ação Térmica', representadaId: 'rep-a', empresaRepresentacaoId: 'tenant-a', ativo: true, precoVenda: 20, unidade: 'Un', apelidos: ['camisa calor'] },
   { id: 'p-2', codigo: 'ABC-123', nome: 'Camiseta Azul', representadaId: 'rep-b', empresaRepresentacaoId: 'tenant-b', ativo: true, precoVenda: 25, unidade: 'Un' },
 ];
+
+test('product creation in the all-company view follows the selected represented company', () => {
+  assert.equal(resolveProductTenantId({
+    activeTenantId: 'all',
+    isSystemAdmin: true,
+    representedTenantId: 'tenant-b',
+    representadaId: 'rep-b',
+  }), 'tenant-b');
+  assert.throws(() => resolveProductTenantId({ activeTenantId: 'all', isSystemAdmin: true }), /Selecione uma empresa específica/);
+  assert.throws(() => resolveProductTenantId({
+    activeTenantId: 'tenant-a',
+    userTenantId: 'tenant-a',
+    representedTenantId: 'tenant-b',
+    representadaId: 'rep-b',
+  }), /não pertence à empresa ativa/);
+});
 
 test('search normalizes accents, document punctuation, and city or state text', () => {
   assert.equal(matchesSearch('acao termica', ['Ação Térmica']), true);

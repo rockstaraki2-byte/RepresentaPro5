@@ -91,6 +91,26 @@ export function suggestCatalogProductCode(products, tenantId, representadaId) {
   throw new Error('Não foi possível sugerir um código livre para esta representada.');
 }
 
+export function resolveProductTenantId({
+  activeTenantId,
+  userTenantId,
+  isSystemAdmin = false,
+  representedTenantId = '',
+  representadaId = '',
+}) {
+  if (isSystemAdmin && activeTenantId === 'all') {
+    if (representadaId && representedTenantId) return representedTenantId;
+    throw new Error('Selecione uma empresa específica ou uma representada antes de cadastrar o produto.');
+  }
+
+  const tenantId = String(userTenantId || activeTenantId || representedTenantId || '').trim();
+  if (!tenantId) throw new Error('Não foi possível identificar a empresa do produto.');
+  if (representedTenantId && representedTenantId !== tenantId) {
+    throw new Error('A representada selecionada não pertence à empresa ativa.');
+  }
+  return tenantId;
+}
+
 export function buildOrderItemFromProduct(product, draft, id) {
   const quantity = Number(draft.quantidade);
   const price = Number(draft.preco);
