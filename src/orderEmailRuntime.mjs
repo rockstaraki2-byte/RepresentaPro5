@@ -18,6 +18,21 @@ export function resolveOrderEmailRuntimeMode(environment = process.env) {
   return 'disabled';
 }
 
+// The PDF endpoint may validate a signed-in user and read canonical records in
+// a Vercel preview. This mode is intentionally separate from the mail runtime:
+// preview deployments must never enable Gmail or the SMTP simulator.
+export function resolveOrderEmailPdfRuntimeMode(environment = process.env) {
+  const runtimeMode = resolveOrderEmailRuntimeMode(environment);
+  if (runtimeMode !== 'disabled') return runtimeMode;
+
+  const isVercelPreview = environment.VERCEL === '1'
+    && environment.VERCEL_ENV === 'preview'
+    && environment.VITE_USE_FIREBASE_EMULATORS !== 'true'
+    && !environment.FIREBASE_AUTH_EMULATOR_HOST
+    && !environment.FIRESTORE_EMULATOR_HOST;
+  return isVercelPreview ? 'preview-read-only' : 'disabled';
+}
+
 export function resolveOrderEmailTransport(environment = process.env) {
   const runtimeMode = resolveOrderEmailRuntimeMode(environment);
   if (runtimeMode === 'production') return { mode: 'gmail' };

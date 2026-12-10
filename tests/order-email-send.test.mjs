@@ -26,7 +26,7 @@ import {
   orderEmailSendFailureMessage,
   safeOrderEmailPdfFilename,
 } from '../src/orderEmailClientLogic.mjs';
-import { createOrderEmailSendMail, resolveOrderEmailRuntimeMode, resolveOrderEmailTransport } from '../src/orderEmailRuntime.mjs';
+import { createOrderEmailSendMail, resolveOrderEmailPdfRuntimeMode, resolveOrderEmailRuntimeMode, resolveOrderEmailTransport } from '../src/orderEmailRuntime.mjs';
 import { generateCanonicalOrderPdf } from '../src/orderEmailPdf.ts';
 
 const FAKE_UID = 'user-demo-42';
@@ -361,7 +361,10 @@ describe('runtime isolation and fail-closed SMTP policy', () => {
       REPRESENTAPRO_SMTP_SIMULATOR: 'true', REPRESENTAPRO_SMTP_SIMULATOR_PORT: '2525',
     };
     assert.equal(resolveOrderEmailRuntimeMode(preview), 'disabled');
+    assert.equal(resolveOrderEmailPdfRuntimeMode(preview), 'preview-read-only');
     assert.throws(() => resolveOrderEmailTransport(preview), /disabled outside/);
+    assert.equal(resolveOrderEmailPdfRuntimeMode({ ...preview, VITE_USE_FIREBASE_EMULATORS: 'true' }), 'disabled');
+    assert.equal(resolveOrderEmailPdfRuntimeMode({ ...preview, FIRESTORE_EMULATOR_HOST: '127.0.0.1:8080' }), 'disabled');
 
     const emulator = {
       NODE_ENV: 'test', VITE_USE_FIREBASE_EMULATORS: 'true', VERCEL: '',

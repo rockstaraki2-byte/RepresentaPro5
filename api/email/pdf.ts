@@ -5,16 +5,16 @@ import {
   createOrderEmailPdfHandler,
   EmailSendDependencyError,
 } from '../../src/orderEmailSendApi.mjs';
-import { resolveOrderEmailRuntimeMode } from '../../src/orderEmailRuntime.mjs';
+import { resolveOrderEmailPdfRuntimeMode } from '../../src/orderEmailRuntime.mjs';
 
 export const config = {
   api: { bodyParser: { sizeLimit: '32kb' } },
 };
 
-const runtimeMode = resolveOrderEmailRuntimeMode(process.env);
+const runtimeMode = resolveOrderEmailPdfRuntimeMode(process.env);
 const emulatorProjectId = process.env.VITE_FIREBASE_PROJECT_ID || 'demo-representapro-email';
 const emulatorReady = runtimeMode === 'emulator' && /^demo-[a-z0-9-]+$/i.test(emulatorProjectId);
-const firebaseRuntimeMode = runtimeMode === 'production' || emulatorReady ? runtimeMode : 'disabled';
+const firebaseRuntimeMode = runtimeMode === 'production' || runtimeMode === 'preview-read-only' || emulatorReady ? runtimeMode : 'disabled';
 
 const firebaseAdapters = firebaseRuntimeMode === 'disabled'
   ? {
