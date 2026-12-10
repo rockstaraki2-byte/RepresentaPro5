@@ -495,6 +495,18 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['senha', 'gmailUser', 'gmailAppPass']);
     }
 
+    function isOwnProfileIdRepair(id) {
+      return signedIn()
+        && id == request.auth.uid
+        && resource.data.get('id', '') != id
+        && resource.data.get('email', '') == request.auth.token.email
+        && resource.data.get('ativo', false) == true
+        && resource.data.get('empresaRepresentacaoId', '') is string
+        && request.resource.data.get('id', '') == id
+        && validUser(request.resource.data, id)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['id']);
+    }
+
     match /empresas/{id} {
       allow get: if isSystemAdmin()
         || (activeMember() && id == profile().empresaRepresentacaoId
@@ -531,6 +543,7 @@ service cloud.firestore {
           && matchingLegacyInvitation(request.resource.data, id));
 
       allow update: if isSystemAdmin() && validUser(request.resource.data, id)
+        || isOwnProfileIdRepair(id)
         || (activeMember() && canManageUsers()
           && (isTenantAdmin() || id != request.auth.uid)
           && resource.data.get('empresaRepresentacaoId', '') == profile().empresaRepresentacaoId
@@ -664,7 +677,7 @@ service cloud.firestore {
         && canAccessTenant(resource.data.empresaRepresentacaoId)
         && permissionEnabled('editarPedidos', true)
         && (isTenantAdmin()
-          || (ownsOrder(resource.data) && validRepresentativeOrderFinancialChanges()));
+          || validRepresentativeOrderFinancialChanges());
       allow delete: if permissionEnabled('excluirPedidos', false)
         && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
         && (isTenantAdmin() || ownsOrder(resource.data));

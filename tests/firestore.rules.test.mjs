@@ -108,6 +108,8 @@ beforeEach(async () => {
     const db = context.firestore();
     await setDoc(doc(db, 'usuarios', 'admin-a'), profile('admin-a', 'admin-a@example.com', 'tenant-a', 'Administrador'));
     await setDoc(doc(db, 'usuarios', 'seller-a-uid'), profile('seller-a-uid', 'seller-a@example.com', 'tenant-a', 'Vendedor', { verTodasVendas: false }));
+    await setDoc(doc(db, 'usuarios', 'seller-order-editor-uid'), profile('seller-order-editor-uid', 'seller-order-editor@example.com', 'tenant-a', 'Vendedor', { editarPedidos: true, verTodasVendas: true }));
+    await setDoc(doc(db, 'usuarios', 'seller-no-order-edit-uid'), profile('seller-no-order-edit-uid', 'seller-no-order-edit@example.com', 'tenant-a', 'Vendedor', { editarPedidos: false, verTodasVendas: true }));
     await setDoc(doc(db, 'usuarios', 'product-creator-uid'), profile('product-creator-uid', 'product-creator@example.com', 'tenant-a', 'Vendedor', { verProdutos: true, editarProdutos: true }));
     await setDoc(doc(db, 'usuarios', 'no-product-view-uid'), profile('no-product-view-uid', 'no-product-view@example.com', 'tenant-a', 'Vendedor', { verProdutos: false, editarProdutos: true }));
     await setDoc(doc(db, 'usuarios', 'manager-a-uid'), profile('manager-a-uid', 'manager-a@example.com', 'tenant-a', 'Vendedor', { gerenciarUsuarios: true }));
@@ -125,6 +127,13 @@ beforeEach(async () => {
     await setDoc(doc(db, 'produtos', 'product-b'), { id: 'product-b', empresaRepresentacaoId: 'tenant-b', representadaId: 'rep-b' });
     await setDoc(doc(db, 'pedidos', 'order-seller-a'), order('order-seller-a', 'tenant-a', 'seller-a-uid'));
     await setDoc(doc(db, 'pedidos', 'order-seller-b'), order('order-seller-b', 'tenant-a', 'someone-else'));
+    await setDoc(doc(db, 'pedidos', 'order-created-by-another'), {
+      ...order('order-created-by-another', 'tenant-a', 'seller-b-uid'),
+      itens: [{ id: 'item-original', descricao: 'Produto existente', quantidade: 1, precoUnitario: 100, totalItem: 100 }],
+      valorSubtotal: 100,
+      valorTotal: 100,
+      valorComissao: 5,
+    });
     await setDoc(doc(db, 'pedidos', 'order-tenant-b'), order('order-tenant-b', 'tenant-b', 'other-uid'));
     await setDoc(doc(db, 'pedidos', 'order-representative-a'), {
       ...order('order-representative-a', 'tenant-a', 'rep-a-uid'),
@@ -353,6 +362,87 @@ test('lets a representative save an item edit to their own order without changin
   await assertFails(setDoc(orderRef, { ...saved, valorSubtotal: 80 }));
   await assertFails(setDoc(orderRef, { ...saved, comissaoPercentual: 10 }));
   await assertFails(setDoc(orderRef, { ...saved, statusComissao: 'Liberada' }));
+});
+
+test('lets a same-tenant seller with editarPedidos update another creator order and protects commission controls', async () => {
+  const db = environment.authenticatedContext('seller-order-editor-uid', {
+    email: 'seller-order-editor@example.com',
+    email_verified: true,
+  }).firestore();
+  const orderRef = doc(db, 'pedidos', 'order-created-by-another');
+  const existing = (await getDoc(orderRef)).data();
+  const subtotal = 150;
+  const savedOrder = {
+    ...existing,
+    itens: [
+      ...existing.itens,
+      { id: 'item-added-by-editor', descricao: 'Produto fictício novo', quantidade: 1, precoUnitario: 50, totalItem: 50 },
+    ],
+    valorSubtotal: subtotal,
+    valorTotal: subtotal,
+    valorComissao: subtotal * (existing.comissaoPercentual / 100),
+  };
+
+  assert.equal(existing.createdByUserId, 'seller-b-uid');
+  await assertSucceeds(setDoc(orderRef, savedOrder));
+  const saved = (await getDoc(orderRef)).data();
+  assert.equal(saved.itens.length, 2);
+  assert.equal(saved.createdByUserId, 'seller-b-uid');
+  assert.equal(saved.valorComissao, 7.5);
+
+  await assertFails(setDoc(orderRef, { ...saved, valorComissao: 7.6 }));
+  await assertFails(setDoc(orderRef, { ...saved, comissaoPercentual: 10 }));
+  await assertFails(setDoc(orderRef, { ...saved, statusComissao: 'Liberada' }));
+  await assertFails(setDoc(orderRef, { ...saved, empresaRepresentacaoId: 'tenant-b' }));
+  await assertFails(setDoc(orderRef, { ...saved, createdByUserId: 'seller-order-editor-uid' }));
+  await assertFails(setDoc(doc(db, 'pedidos', 'order-tenant-b'), {
+    ...order('order-tenant-b', 'tenant-b', 'other-uid'),
+    itens: [{ id: 'cross-tenant-item', descricao: 'Produto fictício', quantidade: 1, precoUnitario: 50, totalItem: 50 }],
+    valorSubtotal: 50,
+    valorTotal: 50,
+    valorComissao: 2.5,
+  }));
+});
+
+test('denies a same-tenant seller without editarPedidos from updating another creator order', async () => {
+  const db = environment.authenticatedContext('seller-no-order-edit-uid', {
+    email: 'seller-no-order-edit@example.com',
+    email_verified: true,
+  }).firestore();
+  const orderRef = doc(db, 'pedidos', 'order-created-by-another');
+  const existing = (await getDoc(orderRef)).data();
+
+  await assertFails(setDoc(orderRef, {
+    ...existing,
+    itens: [...existing.itens, { id: 'unauthorized-item', descricao: 'Produto fictício', quantidade: 1, precoUnitario: 50, totalItem: 50 }],
+    valorSubtotal: 150,
+    valorTotal: 150,
+    valorComissao: 7.5,
+  }));
+});
+
+test('lets an authenticated user repair only their UID profile id', async () => {
+  const uid = 'profile-repair-uid';
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), 'usuarios', uid), {
+      ...profile(uid, 'profile-repair@example.com', 'tenant-a', 'Vendedor', { editarPedidos: true }),
+      id: 'profile-repair@example.com',
+    });
+  });
+
+  const db = environment.authenticatedContext(uid, {
+    email: 'profile-repair@example.com',
+    email_verified: true,
+  }).firestore();
+  const profileRef = doc(db, 'usuarios', uid);
+
+  await assertFails(updateDoc(profileRef, { id: uid, role: 'Administrador' }));
+  await assertFails(updateDoc(profileRef, { id: uid, empresaRepresentacaoId: 'tenant-b' }));
+  await assertSucceeds(updateDoc(profileRef, { id: uid }));
+  const repaired = await assertSucceeds(getDoc(profileRef));
+  assert.equal(repaired.data().id, uid);
+  assert.equal(repaired.data().empresaRepresentacaoId, 'tenant-a');
+  assert.equal(repaired.data().role, 'Vendedor');
 });
 
 test('accepts fractional commission using the same calculation order as the order form', async () => {
