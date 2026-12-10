@@ -14,6 +14,7 @@
     "test:lead-date": "tsx tests/lead-date.test.ts",
     "test:lead-payload": "tsx --test tests/lead-firestore-payload.test.ts",
     "test:user-permissions": "node --import tsx --test tests/user-permissions.test.ts",
+    "test:user-profile-sync": "node --test tests/user-profile-sync.test.mjs",
     "test:order-text-draft": "node --import tsx --test tests/order-text-draft.test.ts",
     "test:order-freight": "node --import tsx --test tests/order-freight.test.ts",
     "test:order-cubage": "node --test tests/order-cubage.test.mjs",
