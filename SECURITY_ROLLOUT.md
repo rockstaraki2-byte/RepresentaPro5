@@ -53,6 +53,10 @@ As novas regras e o novo fluxo de autenticação são incompatíveis com a vers�
 
 A ativação desta PR foi concluída em 2026-10-21: frontend em `https://representa-pro5.vercel.app`, índices prontos, regras publicadas e provedores de autenticação habilitados. A validação ponta a ponta com contas reais permanece pendente.
 
-## Escopo que continua pendente
+## Política da issue #25 — e-mail e PDF do pedido
 
-As rotas Express em `server.ts` foram mantidas sem alteração conforme a autorização recebida. Autenticação nessas rotas, limitação de requisições, limites de anexos e de consumo de IA precisam de uma alteração separada. Até lá, `/api/email/send`, `/api/cnpj/:cnpj` e `/api/gemini/generate` não ganham proteção por este PR. O cliente deixa de enviar credenciais SMTP por tenant; o envio atual só poderá usar as credenciais globais já configuradas no servidor.
+- O cliente envia somente o identificador do pedido, a modalidade de destinatário e os campos de assunto/mensagem. A função autenticada carrega o pedido, cliente, representada e empresa autorizados e gera o PDF no servidor com o gerador visual já usado pela cópia de pedido. Bytes de PDF enviados pelo cliente são rejeitados.
+- O download manual usa uma rota autenticada separada que gera o mesmo PDF a partir dos registros canônicos. Abrir `mailto` e baixar o arquivo não alteram o pedido; somente a confirmação explícita do usuário após o envio manual grava a etiqueta.
+- Somente Vercel com `VERCEL=1`, `VERCEL_ENV=production` e `NODE_ENV=production` pode selecionar Gmail. Preview, teste, desenvolvimento e emulador não podem selecionar Gmail. O modo de emulador exige Firestore/Auth locais, projeto `demo-*` e `REPRESENTAPRO_SMTP_SIMULATOR=true`; o host SMTP é fixo em `127.0.0.1`. Sem a flag do simulador, o fluxo falha antes da reserva persistente e sem criar transporte.
+- Política de falha: uma reserva persistida permanece idempotente por 24 horas depois da última tentativa. Em `EAUTH`/534, a recusa é definitiva e a interface oferece o caminho manual; em falhas SMTP sem confirmação, o resultado é incerto e a interface orienta conferir **Enviados** antes de prosseguir manualmente. Nenhuma falha dispara reenvio automático. A confirmação manual só registra a ação após confirmação explícita.
+- Esta alteração requer revisão e homologação isolada antes de qualquer publicação ou configuração de credenciais. Nenhuma credencial de Gmail é configurada por este candidato. `/api/cnpj/:cnpj` e `/api/gemini/generate` continuam fora deste escopo.

@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { Pedido, Cliente, Representada } from '../types';
-import { formatarMoeda, formatarData, calcularParcelas, formatarTipoFaturamento } from '../utils';
-import { formatOrderFreightCopyText, getOrderFreightModeLabel } from '../orderFreightLogic';
+import { formatarMoeda, formatarData, calcularParcelas, formatarTipoFaturamento } from '../utils.js';
+import { formatOrderFreightCopyText, getOrderFreightModeLabel } from '../orderFreightLogic.js';
 import { formatVolumeM3 } from '../orderCubageLogic.mjs';
 
 /**

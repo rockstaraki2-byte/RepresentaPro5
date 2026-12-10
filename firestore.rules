@@ -282,6 +282,62 @@ service cloud.firestore {
         && (!data.keys().hasAny(['enviadoVia']) || data.enviadoVia in ['E-mail', 'WhatsApp']);
     }
 
+    function validEmailSendControl(data, uid) {
+      return data.keys().hasAll([
+          'userId', 'empresaRepresentacaoId', 'rateWindowStartedAt', 'rateCount',
+          'idempotencyWindowStartedAt', 'requestKeys'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'empresaRepresentacaoId', 'rateWindowStartedAt', 'rateCount',
+          'idempotencyWindowStartedAt', 'requestKeys'
+        ])
+        && data.userId == uid
+        && data.empresaRepresentacaoId == profile().empresaRepresentacaoId
+        && data.rateWindowStartedAt is timestamp
+        && data.rateCount is int && data.rateCount >= 1 && data.rateCount <= 5
+        && data.idempotencyWindowStartedAt is timestamp
+        && data.requestKeys is map
+        && data.requestKeys.keys().size() >= 1
+        && data.requestKeys.keys().size() <= 8000;
+    }
+
+    function validEmailSendControlCreate(uid) {
+      let data = request.resource.data;
+      return validEmailSendControl(data, uid)
+        && data.rateWindowStartedAt == request.time
+        && data.idempotencyWindowStartedAt == request.time
+        && data.rateCount == 1
+        && data.requestKeys.keys().size() == 1;
+    }
+
+    function validEmailSendControlUpdate(uid) {
+      let previous = resource.data;
+      let next = request.resource.data;
+      let rateExpired = previous.rateWindowStartedAt + duration.value(10, 'm') <= request.time;
+      let idempotencyIdle = previous.idempotencyWindowStartedAt + duration.value(24, 'h') <= request.time;
+      let rateAllowed = (rateExpired
+          && next.rateWindowStartedAt == request.time
+          && next.rateCount == 1)
+        || (!rateExpired
+          && next.rateWindowStartedAt == previous.rateWindowStartedAt
+          && next.rateCount == previous.rateCount + 1
+          && next.rateCount <= 5);
+      let keysAllowed = (idempotencyIdle
+          && next.requestKeys.keys().size() == 1)
+        || (!idempotencyIdle
+          && next.requestKeys.keys().size() == previous.requestKeys.keys().size() + 1
+          && next.requestKeys.keys().hasAll(previous.requestKeys.keys()));
+      return validEmailSendControl(next, uid)
+        && next.userId == previous.userId
+        && next.empresaRepresentacaoId == previous.empresaRepresentacaoId
+        && next.idempotencyWindowStartedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'rateWindowStartedAt', 'rateCount', 'idempotencyWindowStartedAt', 'requestKeys'
+        ])
+        && rateAllowed
+        && keysAllowed;
+    }
+
     function validRepresentada(data, id) {
       return validTenantRecord(data, id)
         && data.keys().hasAll(['nomeFantasia', 'razaoSocial', 'cnpj', 'comissaoPadrao', 'telefone', 'email', 'segmento', 'contato'])
@@ -663,6 +719,22 @@ service cloud.firestore {
       allow delete: if permissionEnabled('excluirPedidos', false)
         && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
         && (isTenantAdmin() || ownsOrder(resource.data));
+    }
+
+    // Per-user, per-tenant send quota and 24-hour idempotency keys. Keeping
+    // tenant in the document ID lets a transferred user start a separate limit
+    // record without weakening the old tenant's idempotency window.
+    match /emailSendLimits/{id} {
+      allow get: if activeMember()
+        && id == 'user-' + request.auth.uid + '__tenant-' + profile().empresaRepresentacaoId;
+      allow list: if false;
+      allow create: if activeMember()
+        && id == 'user-' + request.auth.uid + '__tenant-' + profile().empresaRepresentacaoId
+        && validEmailSendControlCreate(request.auth.uid);
+      allow update: if activeMember()
+        && id == 'user-' + request.auth.uid + '__tenant-' + profile().empresaRepresentacaoId
+        && validEmailSendControlUpdate(request.auth.uid);
+      allow delete: if false;
     }
 
     match /meta/{id} {

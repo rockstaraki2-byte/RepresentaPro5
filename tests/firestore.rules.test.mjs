@@ -17,6 +17,7 @@ import {
   query,
   runTransaction,
   setDoc,
+  serverTimestamp,
   updateDoc,
   where,
 } from 'firebase/firestore';
@@ -253,6 +254,36 @@ test('does not let a delegated user manager grant themselves more access', async
   await assertFails(updateDoc(doc(db, 'usuarios', 'manager-a-uid'), {
     permissoes: { gerenciarUsuarios: true, verTodasVendas: true },
   }));
+});
+
+test('scopes email send limits by user and tenant after a user transfer', async () => {
+  const uid = 'seller-a-uid';
+  const db = environment.authenticatedContext(uid, {
+    email: 'seller-a@example.com', email_verified: true,
+  }).firestore();
+  const tenantAId = `user-${uid}__tenant-tenant-a`;
+  const tenantBId = `user-${uid}__tenant-tenant-b`;
+  const control = (tenantId, hash) => ({
+    userId: uid,
+    empresaRepresentacaoId: tenantId,
+    rateWindowStartedAt: serverTimestamp(),
+    rateCount: 1,
+    idempotencyWindowStartedAt: serverTimestamp(),
+    requestKeys: { [hash]: true },
+  });
+
+  await assertSucceeds(setDoc(doc(db, 'emailSendLimits', tenantAId), control('tenant-a', 'a'.repeat(64))));
+  await assertSucceeds(getDoc(doc(db, 'emailSendLimits', tenantAId)));
+  await assertFails(setDoc(doc(db, 'emailSendLimits', tenantBId), control('tenant-a', 'b'.repeat(64))));
+
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await updateDoc(doc(context.firestore(), 'usuarios', uid), { empresaRepresentacaoId: 'tenant-b' });
+  });
+  const transferredDb = environment.authenticatedContext(uid, {
+    email: 'seller-a@example.com', email_verified: true,
+  }).firestore();
+  await assertFails(getDoc(doc(transferredDb, 'emailSendLimits', tenantAId)));
+  await assertSucceeds(setDoc(doc(transferredDb, 'emailSendLimits', tenantBId), control('tenant-b', 'c'.repeat(64))));
 });
 
 test('limits a seller to orders they created', async () => {
@@ -764,5 +795,73 @@ test('product editing and creation require both view and edit permissions', asyn
       productId,
       codigo: 'NO-VIEW-002',
     });
+  }));
+});
+
+test('email send quota is owner-only and cannot be reset or exceeded inside its fixed window', async () => {
+  const controlId = 'user-seller-a-uid__tenant-tenant-a';
+  const db = environment.authenticatedContext('seller-a-uid', {
+    email: 'seller-a@example.com', email_verified: true,
+  }).firestore();
+  const controlRef = doc(db, 'emailSendLimits', controlId);
+  const keys = {};
+  for (let index = 0; index < 5; index += 1) keys[String(index).padStart(64, 'a')] = true;
+
+  await assertSucceeds(setDoc(controlRef, {
+    userId: 'seller-a-uid',
+    empresaRepresentacaoId: 'tenant-a',
+    rateWindowStartedAt: serverTimestamp(),
+    rateCount: 1,
+    idempotencyWindowStartedAt: serverTimestamp(),
+    requestKeys: { [Object.keys(keys)[0]]: true },
+  }));
+
+  for (let count = 2; count <= 5; count += 1) {
+    const snapshot = await getDoc(controlRef);
+    const currentKeys = snapshot.data().requestKeys;
+    currentKeys[Object.keys(keys)[count - 1]] = true;
+    await assertSucceeds(updateDoc(controlRef, {
+      rateCount: count,
+      requestKeys: currentKeys,
+      rateWindowStartedAt: snapshot.data().rateWindowStartedAt,
+      idempotencyWindowStartedAt: serverTimestamp(),
+    }));
+  }
+
+  const capped = await getDoc(controlRef);
+  const sixthKeySet = { ...capped.data().requestKeys, ['f'.repeat(64)]: true };
+  await assertFails(updateDoc(controlRef, {
+    rateCount: 6,
+    requestKeys: sixthKeySet,
+    rateWindowStartedAt: capped.data().rateWindowStartedAt,
+    idempotencyWindowStartedAt: capped.data().idempotencyWindowStartedAt,
+  }));
+
+  await assertFails(updateDoc(controlRef, {
+    rateCount: 1,
+    requestKeys: { ['f'.repeat(64)]: true },
+    rateWindowStartedAt: serverTimestamp(),
+    idempotencyWindowStartedAt: capped.data().idempotencyWindowStartedAt,
+  }));
+
+  const otherUserDb = environment.authenticatedContext('admin-a', {
+    email: 'admin-a@example.com', email_verified: true,
+  }).firestore();
+  await assertFails(getDoc(doc(otherUserDb, 'emailSendLimits', controlId)));
+  await assertFails(deleteDoc(controlRef));
+});
+
+test('email send quota cannot be created for another tenant', async () => {
+  const controlId = 'user-seller-a-uid__tenant-tenant-a';
+  const db = environment.authenticatedContext('seller-a-uid', {
+    email: 'seller-a@example.com', email_verified: true,
+  }).firestore();
+  await assertFails(setDoc(doc(db, 'emailSendLimits', controlId), {
+    userId: 'seller-a-uid',
+    empresaRepresentacaoId: 'tenant-b',
+    rateWindowStartedAt: serverTimestamp(),
+    rateCount: 1,
+    idempotencyWindowStartedAt: serverTimestamp(),
+    requestKeys: { ['a'.repeat(64)]: true },
   }));
 });
