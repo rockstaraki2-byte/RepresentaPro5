@@ -1,4 +1,4 @@
-import { gerarPedidoPDF } from './lib/pdfGenerator';
+import { gerarPedidoPDF } from './lib/pdfGenerator.js';
 
 const MAX_ORDER_ITEMS_FOR_EMAIL_PDF = 300;
 const MAX_EMBEDDED_IMAGE_CHARS = 500_000;

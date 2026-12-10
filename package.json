@@ -25,6 +25,7 @@
     "cleanup:firestore-secrets": "node scripts/cleanup-firestore-sensitive-fields.mjs",
     "test:product-catalog": "node --test tests/product-catalog-logic.test.mjs",
     "test:order-email": "node --import tsx --test tests/order-email-send.test.mjs",
+    "test:order-email-api": "node --import tsx --test tests/order-email-api-entrypoints.test.mjs",
     "test:order-email-emulator": "npx --yes firebase-tools@14.27.0 emulators:exec --project demo-representapro-email --only auth,firestore \"node --import tsx --test tests/order-email-emulator.test.mjs\""
   },
   "dependencies": {

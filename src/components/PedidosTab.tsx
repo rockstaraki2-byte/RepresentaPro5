@@ -349,6 +349,8 @@ export default function PedidosTab({
   const [emailFallbackMessage, setEmailFallbackMessage] = useState('');
   const [emailFallbackDownloadError, setEmailFallbackDownloadError] = useState('');
   const [isDownloadingEmailPdf, setIsDownloadingEmailPdf] = useState(false);
+  const [downloadingOrderPdfId, setDownloadingOrderPdfId] = useState<string | null>(null);
+  const [orderPdfDownloadError, setOrderPdfDownloadError] = useState<{ orderId: string; message: string } | null>(null);
   const [emailMarkWarning, setEmailMarkWarning] = useState('');
   const [recipientType, setRecipientType] = useState<'cliente' | 'fornecedor' | 'ambos'>('cliente');
   const [whatsappModalPedido, setWhatsappModalPedido] = useState<Pedido | null>(null);
@@ -939,6 +941,21 @@ ${empresaNome}`;
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleDownloadOrderPdf = async (pedido: Pedido) => {
+    setDownloadingOrderPdfId(pedido.id);
+    setOrderPdfDownloadError(null);
+    try {
+      await downloadOrderPdfFromServer(pedido);
+    } catch (error) {
+      setOrderPdfDownloadError({
+        orderId: pedido.id,
+        message: error instanceof Error ? error.message : 'Não foi possível baixar o PDF autorizado do pedido.',
+      });
+    } finally {
+      setDownloadingOrderPdfId(null);
+    }
   };
 
   const handleSendEmail = async (e: React.FormEvent) => {
@@ -2452,17 +2469,15 @@ ${empresaNome}`;
                           <Eye className="w-3.5 h-3.5" />
                         </button>
                         <button 
-                          onClick={async () => {
-                            try {
-                              await downloadOrderPdfFromServer(p);
-                            } catch (error) {
-                              alert(error instanceof Error ? error.message : 'Não foi possível baixar o PDF autorizado do pedido.');
-                            }
-                          }}
-                          className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-slate-50 rounded transition-colors cursor-pointer"
-                          title="Baixar Pedido (PDF)"
+                          onClick={() => handleDownloadOrderPdf(p)}
+                          disabled={downloadingOrderPdfId !== null}
+                          aria-label={downloadingOrderPdfId === p.id ? 'Gerando PDF do pedido' : 'Baixar Pedido (PDF)'}
+                          className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-slate-50 rounded transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                          title={downloadingOrderPdfId === p.id ? 'Gerando PDF...' : 'Baixar Pedido (PDF)'}
                         >
-                          <Printer className="w-3.5 h-3.5" />
+                          {downloadingOrderPdfId === p.id
+                            ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            : <Printer className="w-3.5 h-3.5" />}
                         </button>
                         <button 
                           onClick={() => handleOpenEmailModal(p)}
@@ -2499,6 +2514,12 @@ ${empresaNome}`;
                       </div>
                     </div>
                   </div>
+
+                  {orderPdfDownloadError?.orderId === p.id && (
+                    <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-800">
+                      {orderPdfDownloadError.message}
+                    </p>
+                  )}
 
                   {/* Informações de Vendas */}
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs pt-1">
@@ -2705,11 +2726,11 @@ ${empresaNome}`;
                         <FileText className="w-5 h-5 text-emerald-600" />
                         <div className="text-left">
                           <p className="text-[11px] font-mono font-bold text-slate-700">Pedido_{emailPedido.numeroPedido}.pdf</p>
-                          <p className="text-[9px] text-slate-400">Documento PDF gerado automaticamente</p>
+                          <p className="text-[9px] text-slate-400">PDF gerado no servidor ao enviar ou baixar para anexar</p>
                         </div>
                       </div>
                       <span className="text-[9px] uppercase font-mono font-bold text-emerald-600 bg-white border border-emerald-100 px-1.5 py-0.5 rounded">
-                        Anexo
+                        PDF
                       </span>
                     </div>
 

@@ -1,6 +1,6 @@
 import nodemailer from 'nodemailer';
 import { firebasePublicConfig } from '../../src/firebasePublicConfig.mjs';
-import { generateCanonicalOrderPdf } from '../../src/orderEmailPdf';
+import { generateCanonicalOrderPdf } from '../../src/orderEmailPdf.js';
 import {
   createFirebaseRestAdapters,
   createOrderEmailSendHandler,
