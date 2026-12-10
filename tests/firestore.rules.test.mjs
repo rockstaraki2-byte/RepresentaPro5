@@ -133,6 +133,14 @@ beforeEach(async () => {
       valorTotal: 20,
       valorComissao: 1,
     });
+    await setDoc(doc(db, 'pedidos', 'order-representative-fractional'), {
+      ...order('order-representative-fractional', 'tenant-a', 'rep-a-uid'),
+      itens: [{ id: 'item-fractional-existing', descricao: 'Produto anterior', quantidade: 1, precoUnitario: 100, totalItem: 100 }],
+      valorSubtotal: 100,
+      valorTotal: 100,
+      comissaoPercentual: 1,
+      valorComissao: 1,
+    });
     await setDoc(doc(db, 'leads', 'lead-seller-a'), lead('lead-seller-a', 'tenant-a', 'seller-a-uid'));
     await setDoc(doc(db, 'leads', 'lead-seller-b'), lead('lead-seller-b', 'tenant-a', 'someone-else'));
     await setDoc(doc(db, 'leads', 'lead-tenant-b'), lead('lead-tenant-b', 'tenant-b', 'other-uid'));
@@ -345,6 +353,47 @@ test('lets a representative save an item edit to their own order without changin
   await assertFails(setDoc(orderRef, { ...saved, valorSubtotal: 80 }));
   await assertFails(setDoc(orderRef, { ...saved, comissaoPercentual: 10 }));
   await assertFails(setDoc(orderRef, { ...saved, statusComissao: 'Liberada' }));
+});
+
+test('accepts fractional commission using the same calculation order as the order form', async () => {
+  const db = environment.authenticatedContext('rep-a-uid', {
+    email: 'rep-a@example.com',
+    email_verified: true,
+  }).firestore();
+  const orderRef = doc(db, 'pedidos', 'order-representative-fractional');
+  const existing = (await getDoc(orderRef)).data();
+  const subtotal = 123.45;
+  const percentage = 1;
+  const commissionUsedByForm = subtotal * (percentage / 100);
+  const commissionFromOldRuleGrouping = subtotal * percentage / 100;
+
+  assert.equal(commissionUsedByForm, 1.2345000000000002);
+  assert.equal(commissionFromOldRuleGrouping, 1.2345);
+  assert.notEqual(commissionUsedByForm, commissionFromOldRuleGrouping);
+
+  await assertSucceeds(setDoc(orderRef, {
+    ...existing,
+    itens: [{
+      id: 'item-fractional-new',
+      descricao: 'Produto fictício fracionário',
+      quantidade: 1,
+      precoUnitario: subtotal,
+      totalItem: subtotal,
+    }],
+    valorSubtotal: subtotal,
+    valorTotal: subtotal,
+    valorComissao: commissionUsedByForm,
+  }));
+
+  const saved = (await getDoc(orderRef)).data();
+  assert.equal(saved.valorComissao, commissionUsedByForm);
+  assert.equal(saved.itens[0].totalItem, subtotal);
+
+  // Keep exact validation: the result from the old grouping remains invalid.
+  await assertFails(setDoc(orderRef, {
+    ...saved,
+    valorComissao: commissionFromOldRuleGrouping,
+  }));
 });
 
 test('denies a representative from another tenant editing an order', async () => {

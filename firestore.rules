@@ -423,7 +423,7 @@ service cloud.firestore {
           || (request.resource.data.keys().hasAny(['valorSubtotal'])
             && request.resource.data.valorSubtotal is number
             && request.resource.data.valorSubtotal >= 0
-            && request.resource.data.valorComissao == request.resource.data.valorSubtotal * request.resource.data.comissaoPercentual / 100));
+            && request.resource.data.valorComissao == request.resource.data.valorSubtotal * (request.resource.data.comissaoPercentual / 100.0)));
     }
 
     function validCompany(data, id) {
