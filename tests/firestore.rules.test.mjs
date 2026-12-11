@@ -21,6 +21,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import { currentYearMonth, MAX_MONTHLY_GOAL_AMOUNT } from '../src/monthlyGoal.mjs';
 
 const projectId = 'demo-representapro-security';
 let environment;
@@ -93,6 +94,12 @@ const monthlyGoal = (ownerUserId, company, yearMonth, amount, patch = {}) => {
     metaMensal: amount,
     ...patch,
   };
+};
+
+const shiftYearMonth = (yearMonth, offset) => {
+  const [year, month] = yearMonth.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1 + offset, 1));
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
 };
 
 const lead = (id, company, owner) => ({
@@ -289,7 +296,8 @@ test('lets a finance-enabled user create and edit only their own monthly goal in
   const unprivilegedDb = environment.authenticatedContext('seller-a-uid', {
     email: 'seller-a@example.com', email_verified: true,
   }).firestore();
-  const goal = monthlyGoal('finance-a-uid', 'tenant-a', '2026-12', 25000);
+  const activeMonth = currentYearMonth();
+  const goal = monthlyGoal('finance-a-uid', 'tenant-a', activeMonth, 25000);
 
   await assertSucceeds(setDoc(doc(ownerDb, 'meta', goal.id), goal));
   await assertSucceeds(updateDoc(doc(ownerDb, 'meta', goal.id), { metaMensal: 32000 }));
@@ -299,20 +307,31 @@ test('lets a finance-enabled user create and edit only their own monthly goal in
   await assertFails(updateDoc(doc(otherUserDb, 'meta', goal.id), { metaMensal: 99000 }));
   await assertFails(setDoc(doc(otherUserDb, 'meta', 'meta-tenant-a-finance-a-uid-2026-12'), goal));
 
-  const crossTenantGoal = monthlyGoal('finance-a-uid', 'tenant-b', '2026-12', 40000);
+  const crossTenantGoal = monthlyGoal('finance-a-uid', 'tenant-b', activeMonth, 40000);
   await assertFails(setDoc(doc(ownerDb, 'meta', crossTenantGoal.id), crossTenantGoal));
   await assertFails(setDoc(doc(otherTenantDb, 'meta', goal.id), goal));
-  const representativeGoal = monthlyGoal('rep-finance-uid', 'tenant-a', '2026-12', 18000);
+  const representativeGoal = monthlyGoal('rep-finance-uid', 'tenant-a', activeMonth, 18000);
   await assertSucceeds(setDoc(doc(representativeDb, 'meta', representativeGoal.id), representativeGoal));
-  const unprivilegedGoal = monthlyGoal('seller-a-uid', 'tenant-a', '2026-12', 18000);
+  const unprivilegedGoal = monthlyGoal('seller-a-uid', 'tenant-a', activeMonth, 18000);
   await assertFails(setDoc(doc(unprivilegedDb, 'meta', unprivilegedGoal.id), unprivilegedGoal));
 
-  await assertFails(setDoc(doc(ownerDb, 'meta', 'meta-tenant-a-finance-a-uid-2026-11'), monthlyGoal('finance-a-uid', 'tenant-a', '2026-11', 0)));
+  await assertFails(setDoc(doc(ownerDb, 'meta', `meta-tenant-a-finance-a-uid-${activeMonth}`), monthlyGoal('finance-a-uid', 'tenant-a', activeMonth, 0)));
   await assertFails(updateDoc(doc(ownerDb, 'meta', goal.id), { metaMensal: -1 }));
   await assertFails(updateDoc(doc(ownerDb, 'meta', goal.id), { metaMensal: '32000' }));
+  await assertFails(updateDoc(doc(ownerDb, 'meta', goal.id), { metaMensal: Infinity }));
   await assertFails(updateDoc(doc(ownerDb, 'meta', goal.id), { anoMes: '2026-13' }));
   await assertFails(updateDoc(doc(ownerDb, 'meta', goal.id), { empresaRepresentacaoId: 'tenant-b' }));
   await assertFails(updateDoc(doc(ownerDb, 'meta', goal.id), { ownerUserId: 'finance-b-uid' }));
+
+  const infiniteGoal = monthlyGoal('finance-a-uid', 'tenant-a', activeMonth, Infinity);
+  await assertFails(setDoc(doc(ownerDb, 'meta', infiniteGoal.id), infiniteGoal));
+  const maximumGoal = monthlyGoal('finance-a-uid', 'tenant-a', activeMonth, MAX_MONTHLY_GOAL_AMOUNT);
+  await assertSucceeds(setDoc(doc(ownerDb, 'meta', maximumGoal.id), maximumGoal));
+
+  for (const outsideMonth of [shiftYearMonth(activeMonth, -1), shiftYearMonth(activeMonth, 1)]) {
+    const outsideGoal = monthlyGoal('finance-a-uid', 'tenant-a', outsideMonth, 25000);
+    await assertFails(setDoc(doc(ownerDb, 'meta', outsideGoal.id), outsideGoal));
+  }
 });
 
 test('keeps legacy company goals readable but read-only', async () => {

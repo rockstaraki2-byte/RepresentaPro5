@@ -4,6 +4,7 @@ import { formatarMoeda } from '../utils';
 import {
   calculateMonthlyGoalProgress,
   createMonthlyGoalEditorState,
+  currentYearMonth,
   monthlyGoalEditorReducer,
   saveMonthlyGoalDraft,
 } from '../monthlyGoal.mjs';
@@ -117,7 +118,7 @@ export default function DashboardTab({
   const totalClientesAtivos = clientesAtivosIds.size;
 
   // --- Cálculos de Resumo do Topo (Solicitados pelo Usuário) ---
-  const currentMonthStr = meta?.anoMes || `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+  const currentMonthStr = currentYearMonth();
   const mesesNomesCompletos = [
     'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
     'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
@@ -144,7 +145,7 @@ export default function DashboardTab({
     try {
       const savedMeta = await saveMonthlyGoalDraft({
         draftValue: metaEditor.draftValue,
-        yearMonth: meta.anoMes,
+        yearMonth: currentYearMonth(),
         tenantId: metaTenantId,
         ownerUserId: metaOwnerUserId,
       }, setMeta);
@@ -422,7 +423,7 @@ export default function DashboardTab({
                     <h2 className="font-serif font-bold text-xl text-slate-800">Acompanhamento de Metas</h2>
                   </div>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Faturamento focado na meta estipulada para o período de {meta.anoMes.split('-')[1]}/{meta.anoMes.split('-')[0]}.
+                    Faturamento focado na meta estipulada para o período de {currentMonthStr.split('-')[1]}/{currentMonthStr.split('-')[0]}.
                   </p>
                 </div>
 

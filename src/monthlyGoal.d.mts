@@ -6,6 +6,7 @@ export interface MonthlyGoalRecord {
   ownerUserId?: string;
 }
 
+export const MAX_MONTHLY_GOAL_AMOUNT: number;
 export function currentYearMonth(date?: Date): string;
 export function isValidYearMonth(value: unknown): value is string;
 export function monthlyGoalDocumentId(tenantId: string, ownerUserId: string, yearMonth: string): string;

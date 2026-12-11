@@ -1,7 +1,15 @@
 const MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
+export const MAX_MONTHLY_GOAL_AMOUNT = 1_000_000_000;
 
 export function currentYearMonth(date = new Date()) {
-  return `${String(date.getFullYear()).padStart(4, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+  }).formatToParts(date);
+  const year = parts.find((part) => part.type === 'year')?.value;
+  const month = parts.find((part) => part.type === 'month')?.value;
+  return `${year}-${month}`;
 }
 
 export function isValidYearMonth(value) {
@@ -16,7 +24,9 @@ export function monthlyGoalDocumentId(tenantId, ownerUserId, yearMonth) {
 }
 
 export function parseMonthlyGoalAmount(input) {
-  if (typeof input === 'number') return Number.isFinite(input) && input > 0 ? input : null;
+  if (typeof input === 'number') {
+    return Number.isFinite(input) && input > 0 && input <= MAX_MONTHLY_GOAL_AMOUNT ? input : null;
+  }
   if (typeof input !== 'string') return null;
 
   const value = input.trim().replace(/^R\$\s*/i, '').replace(/\s/g, '');
@@ -35,7 +45,7 @@ export function parseMonthlyGoalAmount(input) {
   }
 
   const amount = Number(normalized);
-  return Number.isFinite(amount) && amount > 0 ? amount : null;
+  return Number.isFinite(amount) && amount > 0 && amount <= MAX_MONTHLY_GOAL_AMOUNT ? amount : null;
 }
 
 export function formatMonthlyGoalDraft(value) {
@@ -56,8 +66,9 @@ export function calculateMonthlyGoalProgress(revenue, goal) {
 
 export function createMonthlyGoal({ amount, yearMonth, tenantId, ownerUserId }) {
   const parsedAmount = parseMonthlyGoalAmount(amount);
-  if (parsedAmount === null) throw new Error('Informe uma meta mensal positiva em formato monetário.');
+  if (parsedAmount === null) throw new Error('Informe uma meta mensal positiva de até R$ 1.000.000.000,00.');
   if (!isValidYearMonth(yearMonth)) throw new Error('O mês da meta é inválido.');
+  if (yearMonth !== currentYearMonth()) throw new Error('A meta deve ser salva no mês ativo.');
   const id = monthlyGoalDocumentId(tenantId, ownerUserId, yearMonth);
   return {
     id,
@@ -84,9 +95,12 @@ export function selectMonthlyGoal(records, { tenantId, ownerUserId, defaultYearM
 
   const legacy = scoped.find((record) => !record.ownerUserId);
   if (legacy) {
-    const ownLegacyMonth = scoped.find((record) => record.ownerUserId === ownerUserId
-      && record.anoMes === legacy.anoMes);
-    return ownLegacyMonth || legacy;
+    return {
+      metaMensal: legacy.metaMensal,
+      anoMes: defaultYearMonth,
+      empresaRepresentacaoId: tenantId || legacy.empresaRepresentacaoId,
+      ownerUserId,
+    };
   }
 
   return {

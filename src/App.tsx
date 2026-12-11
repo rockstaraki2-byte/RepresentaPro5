@@ -77,7 +77,9 @@ export default function App() {
   const [pedidos, setPedidos] = useState<Pedido[]>(() => isDemoMode ? DEMO_PEDIDOS : []);
   const [meta, setMeta] = useState<MetaVendas>(() => {
     if (!isDemoMode) return { metaMensal: 0, anoMes: currentYearMonth() };
-    return readDemoMonthlyGoal(window.localStorage, DEMO_EMPRESA_ID, DEMO_USUARIOS[0].id, DEMO_METAS.anoMes) || DEMO_METAS;
+    const activeMonth = currentYearMonth();
+    return readDemoMonthlyGoal(window.localStorage, DEMO_EMPRESA_ID, DEMO_USUARIOS[0].id, activeMonth)
+      || { ...DEMO_METAS, anoMes: activeMonth };
   });
   const [commissionRules, setCommissionRules] = useState<CommissionRule[]>([]);
   const [produtos, setProdutos] = useState<Produto[]>(() => isDemoMode ? DEMO_PRODUTOS : []);

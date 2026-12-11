@@ -506,6 +506,13 @@ service cloud.firestore {
         && data.empresaRepresentacaoId is string && hasNoSensitiveFields(data);
     }
 
+    function isActiveMonthlyGoalPeriod(yearMonth) {
+      let saoPauloTime = request.time - duration.value(3, 'h');
+      let monthNumber = string(saoPauloTime.month());
+      let month = saoPauloTime.month() < 10 ? '0' + monthNumber : monthNumber;
+      return yearMonth == string(saoPauloTime.year()) + '-' + month;
+    }
+
     function validOwnedMeta(data, id) {
       return validId(id)
         && data.keys().hasAll(['id', 'metaMensal', 'anoMes', 'empresaRepresentacaoId', 'ownerUserId'])
@@ -513,8 +520,9 @@ service cloud.firestore {
         && data.id == id
         && data.ownerUserId == request.auth.uid
         && id == 'meta-' + data.empresaRepresentacaoId + '-' + data.ownerUserId + '-' + data.anoMes
-        && data.metaMensal is number && data.metaMensal > 0
+        && data.metaMensal is number && data.metaMensal > 0 && data.metaMensal <= 1000000000
         && data.anoMes is string && data.anoMes.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
+        && isActiveMonthlyGoalPeriod(data.anoMes)
         && data.empresaRepresentacaoId is string
         && data.empresaRepresentacaoId.size() > 0 && data.empresaRepresentacaoId.size() <= 128
         && hasNoSensitiveFields(data);
