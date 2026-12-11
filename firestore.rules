@@ -356,6 +356,7 @@ service cloud.firestore {
         && data.email is string && data.email.size() <= 254
         && data.segmento is string && data.segmento.size() <= 150
         && data.contato is string && data.contato.size() <= 150
+        && validCommercialCatalogFields(data)
         && (!data.keys().hasAny(['catalogoUrl']) || data.catalogoUrl is string)
         && (!data.keys().hasAny(['logoUrl']) || data.logoUrl is string);
     }
@@ -367,8 +368,106 @@ service cloud.firestore {
         && data.cnpj is string && data.cnpj.size() <= 25
         && (!data.keys().hasAny(['email']) || data.email is string)
         && (!data.keys().hasAny(['telefone']) || data.telefone is string)
+        && validCommercialCatalogFields(data)
         && (!data.keys().hasAny(['leadOrigemId'])
           || (data.leadOrigemId is string && data.leadOrigemId.size() <= 128));
+    }
+
+    function validCommercialCatalogFields(data) {
+      return (!data.keys().hasAny(['codigoComercial'])
+          || (data.codigoComercial is string && data.codigoComercial.matches('^[0-9]{6,}$')))
+        && (!data.keys().hasAny(['cep'])
+          || (data.cep is string && data.cep.size() <= 9
+            && (data.cep == '' || data.cep.matches('^[0-9]{5}-?[0-9]{3}$'))));
+    }
+
+    function expectedCommercialCode(sequence) {
+      let digits = string(sequence);
+      return digits.size() >= 6 ? digits
+        : digits.size() == 5 ? '0' + digits
+          : digits.size() == 4 ? '00' + digits
+            : digits.size() == 3 ? '000' + digits
+              : digits.size() == 2 ? '0000' + digits
+                : '00000' + digits;
+    }
+
+    function commercialSequenceMatchesCode(data) {
+      return data.ultimoNumero is int
+        && data.ultimoNumero > 0
+        && data.ultimoNumero < 9007199254740991
+        && data.codigoComercial is string
+        && data.codigoComercial == expectedCommercialCode(data.ultimoNumero);
+    }
+
+    function canAllocateCommercialCode(tenantId, tipoCadastro) {
+      return (tipoCadastro == 'clientes' || tipoCadastro == 'representadas')
+        && (isSystemAdmin()
+          || (activeMember() && profile().empresaRepresentacaoId == tenantId
+            && canAccessTenant(tenantId)
+            && ((tipoCadastro == 'clientes' && permissionEnabled('editarClientes', true))
+              || (tipoCadastro == 'representadas'
+                && (profile().role == 'Administrador' || profile().role == 'Representante')))));
+    }
+
+    function commercialCounterMatchesRecord(data, tenantId, tipoCadastro) {
+      let recordPath = /databases/$(database)/documents/$(tipoCadastro)/$(data.registroId);
+      let claimPath = /databases/$(database)/documents/codigoComercialClaims/$(tenantId)/tipos/$(tipoCadastro)/codigos/$(data.codigoComercial);
+      let requestPath = /databases/$(database)/documents/codigoComercialRequests/$(tenantId)/tipos/$(tipoCadastro)/requests/$(data.registroId);
+      return existsAfter(recordPath)
+        && getAfter(recordPath).data.get('empresaRepresentacaoId', '') == tenantId
+        && getAfter(recordPath).data.get('codigoComercial', '') == data.codigoComercial
+        && existsAfter(claimPath)
+        && getAfter(claimPath).data.get('registroId', '') == data.registroId
+        && existsAfter(requestPath)
+        && getAfter(requestPath).data.get('codigoComercial', '') == data.codigoComercial;
+    }
+
+    function commercialRecordMatchesCounter(data, tipoCadastro) {
+      let counterPath = /databases/$(database)/documents/codigoComercialCounters/$(data.empresaRepresentacaoId)/tipos/$(tipoCadastro);
+      let claimPath = /databases/$(database)/documents/codigoComercialClaims/$(data.empresaRepresentacaoId)/tipos/$(tipoCadastro)/codigos/$(data.codigoComercial);
+      let requestPath = /databases/$(database)/documents/codigoComercialRequests/$(data.empresaRepresentacaoId)/tipos/$(tipoCadastro)/requests/$(data.id);
+      return data.keys().hasAny(['codigoComercial'])
+        && existsAfter(counterPath)
+        && getAfter(counterPath).data.get('empresaRepresentacaoId', '') == data.empresaRepresentacaoId
+        && getAfter(counterPath).data.get('tipoCadastro', '') == tipoCadastro
+        && getAfter(counterPath).data.get('codigoComercial', '') == data.codigoComercial
+        && getAfter(counterPath).data.get('registroId', '') == data.id
+        && existsAfter(claimPath)
+        && getAfter(claimPath).data.get('registroId', '') == data.id
+        && existsAfter(requestPath)
+        && getAfter(requestPath).data.get('codigoComercial', '') == data.codigoComercial;
+    }
+
+    function commercialClaimMatchesPair(data, tenantId, tipoCadastro, codigoComercial) {
+      let counterPath = /databases/$(database)/documents/codigoComercialCounters/$(tenantId)/tipos/$(tipoCadastro);
+      let recordPath = /databases/$(database)/documents/$(tipoCadastro)/$(data.registroId);
+      let requestPath = /databases/$(database)/documents/codigoComercialRequests/$(tenantId)/tipos/$(tipoCadastro)/requests/$(data.registroId);
+      return existsAfter(counterPath)
+        && getAfter(counterPath).data.get('empresaRepresentacaoId', '') == tenantId
+        && getAfter(counterPath).data.get('tipoCadastro', '') == tipoCadastro
+        && getAfter(counterPath).data.get('codigoComercial', '') == codigoComercial
+        && getAfter(counterPath).data.get('registroId', '') == data.registroId
+        && existsAfter(recordPath)
+        && getAfter(recordPath).data.get('empresaRepresentacaoId', '') == tenantId
+        && getAfter(recordPath).data.get('codigoComercial', '') == codigoComercial
+        && existsAfter(requestPath)
+        && getAfter(requestPath).data.get('codigoComercial', '') == codigoComercial;
+    }
+
+    function commercialRequestMatchesPair(data, tenantId, tipoCadastro, registroId) {
+      let counterPath = /databases/$(database)/documents/codigoComercialCounters/$(tenantId)/tipos/$(tipoCadastro);
+      let claimPath = /databases/$(database)/documents/codigoComercialClaims/$(tenantId)/tipos/$(tipoCadastro)/codigos/$(data.codigoComercial);
+      let recordPath = /databases/$(database)/documents/$(tipoCadastro)/$(registroId);
+      return existsAfter(counterPath)
+        && getAfter(counterPath).data.get('empresaRepresentacaoId', '') == tenantId
+        && getAfter(counterPath).data.get('tipoCadastro', '') == tipoCadastro
+        && getAfter(counterPath).data.get('codigoComercial', '') == data.codigoComercial
+        && getAfter(counterPath).data.get('registroId', '') == registroId
+        && existsAfter(claimPath)
+        && getAfter(claimPath).data.get('registroId', '') == registroId
+        && existsAfter(recordPath)
+        && getAfter(recordPath).data.get('empresaRepresentacaoId', '') == tenantId
+        && getAfter(recordPath).data.get('codigoComercial', '') == data.codigoComercial;
     }
 
     function validLeadSourceClient(data) {
@@ -465,6 +564,15 @@ service cloud.firestore {
         && get(clientPath).data.get('empresaRepresentacaoId', '') == resource.data.empresaRepresentacaoId
         && get(clientPath).data.get('nomeFantasia', '') == request.resource.data.nomeFantasia
         && get(clientPath).data.get('cnpj', '') == request.resource.data.get('cnpj', '');
+    }
+
+    function canReadMissingLeadClient(id) {
+      let leadPath = /databases/$(database)/documents/leads/$(id);
+      return exists(leadPath)
+        && get(leadPath).data.get('id', '') == id
+        && canEditLead(get(leadPath).data)
+        && permissionEnabled('verClientes', true)
+        && permissionEnabled('editarClientes', true);
     }
 
     function validLeadConversion(id) {
@@ -652,28 +760,119 @@ service cloud.firestore {
           && resource.data.get('empresaRepresentacaoId', '') == profile().empresaRepresentacaoId);
     }
 
+    match /codigoComercialCounters/{tenantId}/tipos/{tipoCadastro} {
+      allow get: if canAllocateCommercialCode(tenantId, tipoCadastro);
+      allow list: if false;
+      allow create: if canAllocateCommercialCode(tenantId, tipoCadastro)
+        && request.resource.data.keys().hasAll([
+          'empresaRepresentacaoId', 'tipoCadastro', 'ultimoNumero', 'codigoComercial', 'registroId'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'empresaRepresentacaoId', 'tipoCadastro', 'ultimoNumero', 'codigoComercial', 'registroId'
+        ])
+        && request.resource.data.empresaRepresentacaoId == tenantId
+        && request.resource.data.tipoCadastro == tipoCadastro
+        && request.resource.data.ultimoNumero is int
+        // The first client-side allocation cannot choose an arbitrary seed.
+        // Existing legacy sequences must be provisioned by the trusted admin
+        // migration before this counter is created.
+        && request.resource.data.ultimoNumero == 1
+        && request.resource.data.codigoComercial is string
+        && request.resource.data.codigoComercial.matches('^[0-9]{6,}$')
+        && commercialSequenceMatchesCode(request.resource.data)
+        && validId(request.resource.data.registroId)
+        && commercialCounterMatchesRecord(request.resource.data, tenantId, tipoCadastro);
+      allow update: if canAllocateCommercialCode(tenantId, tipoCadastro)
+        && request.resource.data.keys().hasAll([
+          'empresaRepresentacaoId', 'tipoCadastro', 'ultimoNumero', 'codigoComercial', 'registroId'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'empresaRepresentacaoId', 'tipoCadastro', 'ultimoNumero', 'codigoComercial', 'registroId'
+        ])
+        && request.resource.data.empresaRepresentacaoId == resource.data.empresaRepresentacaoId
+        && request.resource.data.empresaRepresentacaoId == tenantId
+        && request.resource.data.tipoCadastro == resource.data.tipoCadastro
+        && request.resource.data.tipoCadastro == tipoCadastro
+        && resource.data.ultimoNumero is int
+        && request.resource.data.ultimoNumero is int
+        && request.resource.data.ultimoNumero == resource.data.ultimoNumero + 1
+        && request.resource.data.codigoComercial is string
+        && request.resource.data.codigoComercial.matches('^[0-9]{6,}$')
+        && commercialSequenceMatchesCode(request.resource.data)
+        && validId(request.resource.data.registroId)
+        && commercialCounterMatchesRecord(request.resource.data, tenantId, tipoCadastro);
+      allow delete: if false;
+    }
+
+    match /codigoComercialClaims/{tenantId}/tipos/{tipoCadastro}/codigos/{codigoComercial} {
+      allow get: if canAllocateCommercialCode(tenantId, tipoCadastro);
+      allow list: if false;
+      allow create: if canAllocateCommercialCode(tenantId, tipoCadastro)
+        && request.resource.data.keys().hasAll([
+          'empresaRepresentacaoId', 'tipoCadastro', 'codigoComercial', 'registroId'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'empresaRepresentacaoId', 'tipoCadastro', 'codigoComercial', 'registroId'
+        ])
+        && request.resource.data.empresaRepresentacaoId == tenantId
+        && request.resource.data.tipoCadastro == tipoCadastro
+        && request.resource.data.codigoComercial == codigoComercial
+        && request.resource.data.codigoComercial.matches('^[0-9]{6,}$')
+        && validId(request.resource.data.registroId)
+        && commercialClaimMatchesPair(request.resource.data, tenantId, tipoCadastro, codigoComercial);
+      allow update, delete: if false;
+    }
+
+    match /codigoComercialRequests/{tenantId}/tipos/{tipoCadastro}/requests/{registroId} {
+      allow get: if canAllocateCommercialCode(tenantId, tipoCadastro);
+      allow list: if false;
+      allow create: if canAllocateCommercialCode(tenantId, tipoCadastro)
+        && request.resource.data.keys().hasAll([
+          'empresaRepresentacaoId', 'tipoCadastro', 'codigoComercial', 'registroId', 'payloadFingerprint'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'empresaRepresentacaoId', 'tipoCadastro', 'codigoComercial', 'registroId', 'payloadFingerprint'
+        ])
+        && request.resource.data.empresaRepresentacaoId == tenantId
+        && request.resource.data.tipoCadastro == tipoCadastro
+        && request.resource.data.codigoComercial.matches('^[0-9]{6,}$')
+        && request.resource.data.registroId == registroId
+        && request.resource.data.payloadFingerprint.matches('^[a-f0-9]{64}$')
+        && commercialRequestMatchesPair(request.resource.data, tenantId, tipoCadastro, registroId);
+      allow update, delete: if false;
+    }
+
     match /representadas/{id} {
       allow get, list: if canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
         && permissionEnabled('verRepresentadas', true);
       allow create: if validRepresentada(request.resource.data, id)
+        && request.resource.data.keys().hasAny(['codigoComercial'])
+        && commercialRecordMatchesCounter(request.resource.data, 'representadas')
         && (isTenantAdmin()
           || (activeMember() && profile().role == 'Representante'))
         && canAccessTenant(request.resource.data.empresaRepresentacaoId);
       allow update: if validRepresentada(request.resource.data, id)
         && request.resource.data.empresaRepresentacaoId == resource.data.empresaRepresentacaoId
+        && request.resource.data.get('codigoComercial', '') == resource.data.get('codigoComercial', '')
         && isTenantAdmin() && canAccessTenant(resource.data.empresaRepresentacaoId);
       allow delete: if isTenantAdmin() && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''));
     }
 
     match /clientes/{id} {
-      allow get, list: if canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+      allow get: if (resource == null && canReadMissingLeadClient(id))
+        || (resource != null && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+          && permissionEnabled('verClientes', true));
+      allow list: if canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
         && permissionEnabled('verClientes', true);
       allow create: if validCliente(request.resource.data, id)
+        && request.resource.data.keys().hasAny(['codigoComercial'])
+        && commercialRecordMatchesCounter(request.resource.data, 'clientes')
         && validLeadSourceClient(request.resource.data)
         && permissionEnabled('editarClientes', true)
         && canAccessTenant(request.resource.data.empresaRepresentacaoId);
       allow update: if validCliente(request.resource.data, id)
         && request.resource.data.empresaRepresentacaoId == resource.data.empresaRepresentacaoId
+        && request.resource.data.get('codigoComercial', '') == resource.data.get('codigoComercial', '')
         && request.resource.data.get('leadOrigemId', '') == resource.data.get('leadOrigemId', '')
         && (resource.data.get('leadOrigemId', '') == ''
           || (request.resource.data.nomeFantasia == resource.data.nomeFantasia

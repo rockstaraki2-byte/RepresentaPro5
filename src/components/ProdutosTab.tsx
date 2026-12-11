@@ -14,9 +14,11 @@ import {
   AlertCircle, 
   Building2,
   ImagePlus,
-  Loader2
+  Loader2,
+  Download
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { buildProductPdfRows, scopeRecordsForSelectedCompany } from '../catalogExportLogic.mjs';
 
 const normalizeProductSearch = (value: string) =>
   value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
@@ -82,6 +84,7 @@ interface ProdutosTabProps {
   onEdit: (prod: Produto) => void | Promise<void>;
   onDelete: (id: string) => void;
   currentUser?: any;
+  activeEmpresaId?: string;
 }
 
 interface VariantPackageDraft {
@@ -105,6 +108,7 @@ export default function ProdutosTab({
   onEdit,
   onDelete,
   currentUser,
+  activeEmpresaId,
 }: ProdutosTabProps) {
   const userPermissions = getUserPermissions(currentUser);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -323,6 +327,31 @@ export default function ProdutosTab({
 
     return repMatch && textMatch;
   });
+  const produtosExportaveis = scopeRecordsForSelectedCompany(produtosFiltrados, activeEmpresaId);
+
+  const handleExportPdf = async () => {
+    if (!produtosExportaveis.length) return;
+    try {
+      const { saveCatalogPdf } = await import('../lib/catalogPdf');
+      saveCatalogPdf('Cadastro de Produtos', 'Produtos.pdf', [
+        { label: 'Código', weight: 0.2 },
+        { label: 'Descrição', weight: 0.55 },
+        { label: 'Tamanho', weight: 0.25 },
+      ], buildProductPdfRows(produtosExportaveis));
+    } catch {
+      alert('Não foi possível gerar o PDF dos produtos. Tente novamente.');
+    }
+  };
+
+  const handleExportXlsx = async () => {
+    if (!produtosExportaveis.length) return;
+    try {
+      const { saveCatalogXlsx } = await import('../lib/catalogXlsx.mjs');
+      saveCatalogXlsx('Produtos', 'Produtos.xlsx', ['Código', 'Descrição', 'Tamanho'], buildProductPdfRows(produtosExportaveis));
+    } catch {
+      alert('Não foi possível gerar a planilha dos produtos. Tente novamente.');
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -338,6 +367,33 @@ export default function ProdutosTab({
             <p className="text-[11px] text-slate-400">Cadastre e gerencie os itens e preços para todas as suas representadas.</p>
           </div>
         </div>
+        <div className="flex flex-wrap items-center gap-2">
+        {userPermissions.verProdutos && (
+          <>
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            disabled={produtosExportaveis.length === 0}
+            title={activeEmpresaId === 'all' ? 'Selecione uma empresa para exportar sem misturar cadastros.' : undefined}
+            aria-label={`Exportar ${produtosExportaveis.length} produtos filtrados em PDF`}
+            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Download className="h-4 w-4" />
+            Exportar PDF
+          </button>
+          <button
+            type="button"
+            onClick={handleExportXlsx}
+            disabled={produtosExportaveis.length === 0}
+            title={activeEmpresaId === 'all' ? 'Selecione uma empresa para exportar sem misturar cadastros.' : undefined}
+            aria-label={`Exportar ${produtosExportaveis.length} produtos filtrados em Excel`}
+            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-bold text-sky-800 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Download className="h-4 w-4" />
+            Exportar XLSX
+          </button>
+          </>
+        )}
         {userPermissions.editarProdutos && (
           <button
             onClick={() => { resetForm(); setIsFormExpanded(true); }}
@@ -347,6 +403,7 @@ export default function ProdutosTab({
             <span>Novo Produto</span>
           </button>
         )}
+        </div>
       </div>
 
       <AnimatePresence>

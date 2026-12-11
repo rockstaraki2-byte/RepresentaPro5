@@ -19,6 +19,11 @@ import {
 } from 'lucide-react';
 import { formatarMoeda, getUserPermissions } from './utils';
 import { findCatalogCodeConflict, findEquivalentCatalogProduct, normalizeCatalogValue, resolveProductTenantId } from './productCatalogLogic.mjs';
+import {
+  COMMERCIAL_CREATE_OFFLINE_MESSAGE,
+  nextCommercialCode,
+  resolveCommercialCodeTenant,
+} from './commercialCodeLogic.mjs';
 import { currentYearMonth, readDemoMonthlyGoal, selectMonthlyGoal, writeDemoMonthlyGoal } from './monthlyGoal.mjs';
 import { motion, AnimatePresence } from 'motion/react';
 import { Representada, Cliente, Lead, Pedido, MetaVendas, Produto, Usuario, EmpresaRepresentacao, CommissionRule } from './types';
@@ -509,23 +514,31 @@ export default function App() {
   
   // Representadas
   const handleAddRepresentada = async (rep: Representada) => {
-    const targetEmpId = systemAdmin && activeEmpresaId === 'all' ? (empresas[0]?.id || '') : (currentUser?.empresaRepresentacaoId || activeEmpresaId);
-    const withEmp = { ...rep, empresaRepresentacaoId: targetEmpId };
-    setRepresentadas((current) => [...current, withEmp]);
-    if (isDemoMode) return;
-
-    try {
-      await (await loadFirebaseServices()).saveRepresentada(withEmp);
-    } catch (error) {
-      setRepresentadas((current) => current.filter((item) => item.id !== withEmp.id));
-      throw error;
+    if (!isDemoMode && typeof navigator !== 'undefined' && !navigator.onLine) {
+      throw new Error(COMMERCIAL_CREATE_OFFLINE_MESSAGE);
     }
+    const targetEmpId = resolveCommercialCodeTenant({
+      systemAdmin,
+      activeEmpresaId,
+      userEmpresaId: currentUser?.empresaRepresentacaoId,
+    });
+    const withEmp = { ...rep, empresaRepresentacaoId: targetEmpId };
+    if (isDemoMode) {
+      setRepresentadas((current) => [...current, { ...withEmp, codigoComercial: nextCommercialCode(current, targetEmpId) }]);
+      return;
+    }
+    const created = await (await loadFirebaseServices()).createRepresentadaWithCommercialCode(withEmp);
+    setRepresentadas((current) => [...current, created]);
   };
   const handleEditRepresentada = async (rep: Representada) => {
     const existing = representadas.find(r => r.id === rep.id);
-    const updated = { ...existing, ...rep, empresaRepresentacaoId: existing?.empresaRepresentacaoId || (systemAdmin && activeEmpresaId === 'all' ? (empresas[0]?.id || '') : (currentUser?.empresaRepresentacaoId || activeEmpresaId)) };
-    setRepresentadas(representadas.map(r => r.id === rep.id ? updated : r));
+    if (!existing?.empresaRepresentacaoId || existing.empresaRepresentacaoId === 'all'
+      || (!systemAdmin && existing.empresaRepresentacaoId !== currentUser?.empresaRepresentacaoId)) {
+      throw new Error('A representada não foi encontrada na empresa autorizada. Atualize a lista antes de editar.');
+    }
+    const updated = { ...existing, ...rep, empresaRepresentacaoId: existing.empresaRepresentacaoId };
     if (!isDemoMode) await (await loadFirebaseServices()).saveRepresentada(updated);
+    setRepresentadas((current) => current.map(r => r.id === rep.id ? updated : r));
   };
   const handleDeleteRepresentada = async (id: string) => {
     setRepresentadas(representadas.filter(r => r.id !== id));
@@ -534,16 +547,31 @@ export default function App() {
 
   // Clientes
   const handleAddCliente = async (cli: Cliente) => {
-    const targetEmpId = systemAdmin && activeEmpresaId === 'all' ? (empresas[0]?.id || '') : (currentUser?.empresaRepresentacaoId || activeEmpresaId);
+    if (!isDemoMode && typeof navigator !== 'undefined' && !navigator.onLine) {
+      throw new Error(COMMERCIAL_CREATE_OFFLINE_MESSAGE);
+    }
+    const targetEmpId = resolveCommercialCodeTenant({
+      systemAdmin,
+      activeEmpresaId,
+      userEmpresaId: currentUser?.empresaRepresentacaoId,
+    });
     const withEmp = { ...cli, empresaRepresentacaoId: targetEmpId };
-    setClientes([...clientes, withEmp]);
-    if (!isDemoMode) await (await loadFirebaseServices()).saveCliente(withEmp);
+    if (isDemoMode) {
+      setClientes((current) => [...current, { ...withEmp, codigoComercial: nextCommercialCode(current, targetEmpId) }]);
+      return;
+    }
+    const created = await (await loadFirebaseServices()).createClienteWithCommercialCode(withEmp);
+    setClientes((current) => [...current, created]);
   };
   const handleEditCliente = async (cli: Cliente) => {
     const existing = clientes.find(c => c.id === cli.id);
-    const updated = { ...existing, ...cli, empresaRepresentacaoId: existing?.empresaRepresentacaoId || (systemAdmin && activeEmpresaId === 'all' ? (empresas[0]?.id || '') : (currentUser?.empresaRepresentacaoId || activeEmpresaId)) };
-    setClientes(clientes.map(c => c.id === cli.id ? updated : c));
+    if (!existing?.empresaRepresentacaoId || existing.empresaRepresentacaoId === 'all'
+      || (!systemAdmin && existing.empresaRepresentacaoId !== currentUser?.empresaRepresentacaoId)) {
+      throw new Error('O cliente não foi encontrado na empresa autorizada. Atualize a lista antes de editar.');
+    }
+    const updated = { ...existing, ...cli, empresaRepresentacaoId: existing.empresaRepresentacaoId };
     if (!isDemoMode) await (await loadFirebaseServices()).saveCliente(updated);
+    setClientes((current) => current.map(c => c.id === cli.id ? updated : c));
   };
   const handleDeleteCliente = async (id: string) => {
     setClientes(clientes.filter(c => c.id !== id));
@@ -602,6 +630,10 @@ export default function App() {
 
   const handleConvertLead = async (convertedLead: Lead, cliente: Cliente) => {
     const existing = leads.find((item) => item.id === convertedLead.id);
+    if (!isDemoMode && typeof navigator !== 'undefined' && !navigator.onLine) {
+      setErrorMessage(COMMERCIAL_CREATE_OFFLINE_MESSAGE);
+      return;
+    }
     if (!userPermissions.editarLeads || !userPermissions.verClientes || !userPermissions.editarClientes
       || !existing || existing.empresaRepresentacaoId !== convertedLead.empresaRepresentacaoId
       || existing.etapa === 'Convertido' || existing.etapa === 'Perdido') {
@@ -612,12 +644,18 @@ export default function App() {
     const linkedCliente = clientes.find((item) => item.id === existing.id
       && item.leadOrigemId === existing.id
       && item.empresaRepresentacaoId === existing.empresaRepresentacaoId);
-    const clienteConvertido: Cliente = {
+    let clienteConvertido: Cliente = {
       ...cliente,
       id: existing.id,
       empresaRepresentacaoId: existing.empresaRepresentacaoId,
       leadOrigemId: existing.id,
     };
+    if (isDemoMode && !linkedCliente) {
+      clienteConvertido = {
+        ...clienteConvertido,
+        codigoComercial: nextCommercialCode(clientesRef.current, existing.empresaRepresentacaoId),
+      };
+    }
     const cnpjDigits = clienteConvertido.cnpj.replace(/\D/g, '');
     const duplicateCustomer = Boolean(cnpjDigits) && clientes.some((item) => item.id !== clienteConvertido.id
       && item.empresaRepresentacaoId === clienteConvertido.empresaRepresentacaoId
@@ -641,14 +679,19 @@ export default function App() {
       : [clienteConvertido, ...current]);
     if (!isDemoMode) {
       const firebaseServices = await loadFirebaseServices();
-      await firebaseServices.convertLeadToCliente(leadConvertidoSeguro, clienteConvertido).catch((error: unknown) => {
-        const clientWasSaved = error instanceof firebaseServices.LeadConversionError && error.clientSaved;
+      try {
+        const savedClient = await firebaseServices.convertLeadToCliente(leadConvertidoSeguro, clienteConvertido);
+        setClientes((current) => current.map((item) => item.id === savedClient.id ? savedClient : item));
+      } catch (error: unknown) {
+        const conversionError = error instanceof firebaseServices.LeadConversionError ? error : undefined;
+        const clientWasSaved = Boolean(conversionError?.clientSaved);
+        const savedClient = conversionError?.savedClient || clienteConvertido;
         setLeads((current) => current.map((item) => item.id === existing.id && item.atualizadoEm === leadConvertidoSeguro.atualizadoEm ? existing : item));
         setClientes((current) => {
           if (clientWasSaved) {
-            return current.some((item) => item.id === clienteConvertido.id)
-              ? current.map((item) => item.id === clienteConvertido.id ? clienteConvertido : item)
-              : [clienteConvertido, ...current];
+            return current.some((item) => item.id === savedClient.id)
+              ? current.map((item) => item.id === savedClient.id ? savedClient : item)
+              : [savedClient, ...current];
           }
           return linkedCliente
             ? current.map((item) => item.id === linkedCliente.id ? linkedCliente : item)
@@ -659,7 +702,7 @@ export default function App() {
         setErrorMessage(clientWasSaved
           ? 'O cliente foi salvo, mas o lead continua aberto. Tente converter novamente para concluir sem duplicar o cadastro.'
           : 'A conversão não foi sincronizada. O lead foi preservado; confira a conexão e as permissões.');
-      });
+      }
     }
   };
 
@@ -1442,6 +1485,7 @@ export default function App() {
                     onEdit={handleEditRepresentada}
                     onDelete={handleDeleteRepresentada}
                     currentUser={currentUser}
+                    activeEmpresaId={activeEmpresaId}
                   />
                 )}
 
@@ -1454,6 +1498,7 @@ export default function App() {
                     onEdit={handleEditCliente}
                     onDelete={handleDeleteCliente}
                     currentUser={currentUser}
+                    activeEmpresaId={activeEmpresaId}
                   />
                 )}
 
@@ -1482,6 +1527,7 @@ export default function App() {
                     onEdit={handleEditProduto}
                     onDelete={handleDeleteProduto}
                     currentUser={currentUser}
+                    activeEmpresaId={activeEmpresaId}
                   />
                 )}
 
