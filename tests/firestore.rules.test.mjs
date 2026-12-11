@@ -12,6 +12,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   getDocsFromServer,
   query,
@@ -21,6 +22,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import { convertLeadToCliente } from '../src/leadConversionLogic.mjs';
 
 const projectId = 'demo-representapro-security';
 let environment;
@@ -984,6 +986,85 @@ test('converts a lead through one linked client and rejects cross-tenant links',
     convertidoEm: '2026-10-26T11:10:00.000Z',
     atualizadoEm: '2026-10-26T11:10:00.000Z',
   }));
+});
+
+test('integrates convertLeadToCliente with Firestore for new and legacy linked clients', async () => {
+  const sellerDb = environment.authenticatedContext('seller-a-uid', {
+    email: 'seller-a@example.com',
+    email_verified: true,
+  }).firestore();
+  const newLead = lead('lead-integrated-new', 'tenant-a', 'seller-a-uid');
+  const retryLead = lead('lead-integrated-legacy', 'tenant-a', 'seller-a-uid');
+  const legacyClient = {
+    ...client(retryLead.id, retryLead.empresaRepresentacaoId),
+    nomeFantasia: retryLead.nomeFantasia,
+    cnpj: retryLead.cnpj,
+    leadOrigemId: retryLead.id,
+  };
+
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await setDoc(doc(adminDb, 'leads', newLead.id), newLead);
+    await setDoc(doc(adminDb, 'leads', retryLead.id), retryLead);
+    await setDoc(doc(adminDb, 'clientes', retryLead.id), legacyClient);
+  });
+
+  let createCount = 0;
+  const persistence = {
+    readLinkedClient: async (id) => {
+      const snapshot = await getDocFromServer(doc(sellerDb, 'clientes', id));
+      return snapshot.exists() ? { ...snapshot.data(), id: snapshot.id } : null;
+    },
+    createClient: async (record) => {
+      createCount += 1;
+      return createCommercialRecord(sellerDb, 'clientes', record);
+    },
+    finalizeLead: async (record) => {
+      await updateDoc(doc(sellerDb, 'leads', record.id), record);
+    },
+  };
+  const conversionPayload = (record, timestamp) => ({
+    ...record,
+    etapa: 'Convertido',
+    clienteConvertidoId: record.id,
+    convertidoEm: timestamp,
+    atualizadoEm: timestamp,
+  });
+  const candidateFor = (record) => ({
+    id: `draft-${record.id}`,
+    nomeFantasia: record.nomeFantasia,
+    cnpj: record.cnpj,
+    empresaRepresentacaoId: record.empresaRepresentacaoId,
+    leadOrigemId: record.id,
+  });
+
+  const created = await convertLeadToCliente(
+    conversionPayload(newLead, '2026-12-11T12:00:00.000Z'),
+    candidateFor(newLead),
+    persistence,
+  );
+  assert.equal(created.id, newLead.id);
+  assert.equal(created.codigoComercial, '000001');
+  assert.equal(createCount, 1);
+  const createdAfterReload = await assertSucceeds(getDoc(doc(sellerDb, 'clientes', newLead.id)));
+  assert.equal(createdAfterReload.data().leadOrigemId, newLead.id);
+  const convertedAfterReload = await assertSucceeds(getDoc(doc(sellerDb, 'leads', newLead.id)));
+  assert.equal(convertedAfterReload.data().etapa, 'Convertido');
+
+  const reused = await convertLeadToCliente(
+    conversionPayload(retryLead, '2026-12-11T12:05:00.000Z'),
+    candidateFor(retryLead),
+    persistence,
+  );
+  assert.deepEqual(reused, legacyClient);
+  assert.equal(createCount, 1, 'a retry must not call the client creation flow');
+  const legacyAfterRetry = await assertSucceeds(getDoc(doc(sellerDb, 'clientes', retryLead.id)));
+  assert.deepEqual(legacyAfterRetry.data(), legacyClient);
+  assert.equal('codigoComercial' in legacyAfterRetry.data(), false);
+  const retryLeadAfterReload = await assertSucceeds(getDoc(doc(sellerDb, 'leads', retryLead.id)));
+  assert.equal(retryLeadAfterReload.data().etapa, 'Convertido');
+
+  await assertFails(getDocFromServer(doc(sellerDb, 'clientes', 'lead-tenant-b')));
 });
 
 test('allows a verified invitee to create only the profile copied from their invitation', async () => {

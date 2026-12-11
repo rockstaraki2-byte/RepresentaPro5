@@ -37,7 +37,8 @@ import type {
   CommissionRule,
 } from './types';
 import { prepareLeadForCreate } from './leadFirestorePayload';
-import { resolveLeadConversionClient } from './leadConversionLogic.mjs';
+import { convertLeadToCliente as runLeadConversion } from './leadConversionLogic.mjs';
+export { LeadConversionError } from './leadConversionLogic.mjs';
 import {
   COMMERCIAL_CREATE_OFFLINE_MESSAGE,
   COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE,
@@ -530,37 +531,24 @@ export async function createLead(lead: Lead): Promise<void> {
   }
 }
 
-export class LeadConversionError extends Error {
-  clientSaved: boolean;
-  savedClient?: Cliente;
-
-  constructor(message: string, clientSaved: boolean, savedClient?: Cliente) {
-    super(message);
-    this.name = 'LeadConversionError';
-    this.clientSaved = clientSaved;
-    this.savedClient = savedClient;
-  }
-}
-
 /** Creates a linked customer first, then finalizes the lead conversion. */
 export async function convertLeadToCliente(lead: Lead, cliente: Cliente): Promise<Cliente> {
-  const linkedClientSnapshot = await getDocFromServer(doc(db, 'clientes', lead.id));
-  const existingLinkedClient = linkedClientSnapshot.exists()
-    ? { ...linkedClientSnapshot.data(), id: linkedClientSnapshot.id } as Cliente
-    : null;
-  const linkedCliente = resolveLeadConversionClient(existingLinkedClient, lead, cliente);
-  const savedClient = existingLinkedClient
-    ? linkedCliente
-    : await createClienteWithCommercialCode(linkedCliente);
-
-  try {
-    await updateDoc(doc(db, 'leads', lead.id), removeUndefinedFields(lead));
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.warn('Lead conversion finalization failed', { operationType: OperationType.UPDATE, path: 'leads', message });
-    throw new LeadConversionError('O cliente foi salvo, mas o lead ainda não foi finalizado.', true, savedClient);
-  }
-  return savedClient;
+  return runLeadConversion(lead, cliente, {
+    readLinkedClient: async (id) => {
+      const snapshot = await getDocFromServer(doc(db, 'clientes', id));
+      return snapshot.exists()
+        ? { ...snapshot.data(), id: snapshot.id } as Cliente
+        : null;
+    },
+    createClient: createClienteWithCommercialCode,
+    finalizeLead: async (leadToFinalize) => {
+      await updateDoc(doc(db, 'leads', leadToFinalize.id), removeUndefinedFields(leadToFinalize));
+    },
+    onFinalizeError: (error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn('Lead conversion finalization failed', { operationType: OperationType.UPDATE, path: 'leads', message });
+    },
+  });
 }
 
 export async function getPedidos(scope: TenantScope, user?: Usuario, forceServer = false): Promise<Pedido[]> {

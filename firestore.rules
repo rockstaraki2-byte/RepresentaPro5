@@ -559,6 +559,15 @@ service cloud.firestore {
         && get(clientPath).data.get('cnpj', '') == request.resource.data.get('cnpj', '');
     }
 
+    function canReadMissingLeadClient(id) {
+      let leadPath = /databases/$(database)/documents/leads/$(id);
+      return exists(leadPath)
+        && get(leadPath).data.get('id', '') == id
+        && canEditLead(get(leadPath).data)
+        && permissionEnabled('verClientes', true)
+        && permissionEnabled('editarClientes', true);
+    }
+
     function validLeadConversion(id) {
       return resource.data.etapa == 'Convertido'
         ? request.resource.data.etapa == 'Convertido'
@@ -814,7 +823,10 @@ service cloud.firestore {
     }
 
     match /clientes/{id} {
-      allow get, list: if canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+      allow get: if (resource == null && canReadMissingLeadClient(id))
+        || (resource != null && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+          && permissionEnabled('verClientes', true));
+      allow list: if canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
         && permissionEnabled('verClientes', true);
       allow create: if validCliente(request.resource.data, id)
         && request.resource.data.keys().hasAny(['codigoComercial'])
