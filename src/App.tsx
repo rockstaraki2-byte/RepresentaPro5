@@ -653,6 +653,11 @@ export default function App() {
   const handleAddPedido = async (pedido: Pedido) => {
     const targetEmpId = systemAdmin && activeEmpresaId === 'all' ? (empresas[0]?.id || '') : (currentUser?.empresaRepresentacaoId || activeEmpresaId);
     const withEmp = { ...pedido, empresaRepresentacaoId: targetEmpId, createdByUserId: auth.currentUser?.uid };
+    if (withEmp.operationType === 'revenda_propria' && !isDemoMode) {
+      await (await loadFirebaseServices()).savePedido(withEmp);
+      setPedidos((current) => [withEmp, ...current]);
+      return;
+    }
     setPedidos([withEmp, ...pedidos]);
     if (!isDemoMode) await (await loadFirebaseServices()).savePedido(withEmp);
   };
@@ -662,8 +667,23 @@ export default function App() {
     if (!updated.createdByUserId) {
       updated.createdByUserId = auth.currentUser?.uid;
     }
+    if (updated.operationType === 'revenda_propria' && !isDemoMode) {
+      await (await loadFirebaseServices()).savePedido(updated);
+      setPedidos((current) => current.map((item) => item.id === updated.id ? updated : item));
+      return;
+    }
     setPedidos(pedidos.map(p => p.id === pedido.id ? updated : p));
     if (!isDemoMode) await (await loadFirebaseServices()).savePedido(updated);
+  };
+  const handleApproveFiscalResalePedido = async (id: string) => {
+    if (!currentUser?.empresaRepresentacaoId) {
+      throw new Error('Entre com uma conta autorizada da empresa ativa para aprovar a revenda.');
+    }
+    const approved = await (await loadFirebaseServices()).approveFiscalResalePedido(
+      id,
+      currentUser.empresaRepresentacaoId,
+    );
+    setPedidos((current) => current.map((item) => item.id === approved.id ? approved : item));
   };
   const handleDeletePedido = async (id: string) => {
     setPedidos(pedidos.filter(p => p.id !== id));
@@ -1462,6 +1482,7 @@ export default function App() {
                     onClearActiveEdit={() => setActivePedidoToEdit(null)}
                     onAdd={handleAddPedido}
                     onEdit={handleEditPedido}
+                    onApproveFiscalResale={handleApproveFiscalResalePedido}
                     onDelete={handleDeletePedido}
                     empresaRepresentacao={activeEmpresa}
                     currentUser={currentUser}

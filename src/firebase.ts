@@ -41,7 +41,7 @@ import {
   updateProductWithClaims as updateProductWithClaimsLogic,
 } from './productCatalogLogic.mjs';
 import type { ProductClaimStore, ProductClaimTransaction, ProductCodeClaim } from './productCatalogLogic.mjs';
-import { app, auth, isSystemAdminAccount } from './firebase-app';
+import { app, auth, fiscalDemoEnabled, isSystemAdminAccount } from './firebase-app';
 import { syncAuthenticatedProfileId } from './userProfileSync.mjs';
 
 export { app, auth, SYSTEM_ADMIN_EMAIL, isSystemAdminAccount } from './firebase-app';
@@ -131,9 +131,11 @@ if (typeof window !== 'undefined' && appCheckSiteKey) {
   });
 }
 
-if (import.meta.env.DEV && import.meta.env.VITE_USE_FIREBASE_EMULATORS === 'true') {
+if (import.meta.env.DEV && (import.meta.env.VITE_USE_FIREBASE_EMULATORS === 'true' || fiscalDemoEnabled)) {
   connectFirestoreEmulator(db, '127.0.0.1', 8080);
 }
+
+export { fiscalDemoEnabled };
 
 export interface TenantScope {
   tenantId: string;
@@ -428,6 +430,30 @@ export async function savePedido(ped: Pedido): Promise<void> {
     await setDoc(doc(db, 'pedidos', ped.id), removeUndefinedFields(ped));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'pedidos');
+  }
+}
+
+export async function approveFiscalResalePedido(id: string, tenantId: string): Promise<Pedido> {
+  const ref = doc(db, 'pedidos', id);
+  try {
+    return await runTransaction(db, async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      const order = snapshot.data() as Pedido | undefined;
+      if (!order || order.id !== id || order.empresaRepresentacaoId !== tenantId
+          || order.operationType !== 'revenda_propria'
+          || order.status !== 'Aguardando aprovação') {
+        throw new Error('A revenda não está aguardando aprovação ou não pertence ao usuário e empresa ativos.');
+      }
+      const approved: Pedido = {
+        ...order,
+        status: 'Aprovado',
+        version: Math.max(1, order.version || 1) + 1,
+      };
+      transaction.update(ref, { status: approved.status, version: approved.version });
+      return approved;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'pedidos');
   }
 }
 

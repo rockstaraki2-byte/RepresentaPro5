@@ -7,11 +7,16 @@ import dotenv from 'dotenv';
 import { handleOrderTextDraftRequest } from './src/orderTextDraftApi';
 import { handleOrderEmailSendRequest } from './api/email/send';
 import { handleOrderEmailPdfRequest } from './api/email/pdf';
+import { AUTH_EMULATOR_HOST, FIRESTORE_EMULATOR_HOST } from './src/fiscalSimulation';
 
 dotenv.config();
 
 async function startServer() {
   const app = express();
+  const isFiscalSimulationMode = () => process.env.NODE_ENV === 'development'
+    && process.env.VITE_FISCAL_SIMULATION === 'true';
+  const blockExternalApisDuringFiscalSimulation = (_req: any, res: any, next: any) =>
+    isFiscalSimulationMode() ? res.sendStatus(404) : next();
 
   // Parse this endpoint under its own effective byte cap before the general
   // development parser, which accepts larger payloads for unrelated routes.
@@ -23,8 +28,23 @@ async function startServer() {
       return res.status(400).json({ error: 'Não foi possível ler os dados do envio.' });
     });
   };
-  app.post('/api/email/send', parseOrderEmailRequest, handleOrderEmailSendRequest);
-  app.post('/api/email/pdf', parseOrderEmailRequest, handleOrderEmailPdfRequest);
+  app.post('/api/email/send', blockExternalApisDuringFiscalSimulation, parseOrderEmailRequest, handleOrderEmailSendRequest);
+  app.post('/api/email/pdf', blockExternalApisDuringFiscalSimulation, parseOrderEmailRequest, handleOrderEmailPdfRequest);
+
+  app.use('/api/fiscal-demo', async (req, res, next) => {
+    const enabled = process.env.NODE_ENV === 'development'
+      && !process.env.VERCEL
+      && process.env.VITE_FISCAL_SIMULATION === 'true'
+      && process.env.FIREBASE_AUTH_EMULATOR_HOST === AUTH_EMULATOR_HOST
+      && process.env.FIRESTORE_EMULATOR_HOST === FIRESTORE_EMULATOR_HOST;
+    if (!enabled) return res.sendStatus(404);
+    try {
+      const { default: fiscalRouter } = await import('./src/server/fiscal/api');
+      return fiscalRouter(req, res, next);
+    } catch (error) {
+      return next(error);
+    }
+  });
 
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
@@ -52,7 +72,7 @@ async function startServer() {
   // --- API Endpoints ---
 
   // Main Gemini endpoint for writing assistance and content generation
-  app.post('/api/gemini/generate', async (req, res) => {
+  app.post('/api/gemini/generate', blockExternalApisDuringFiscalSimulation, async (req, res) => {
     try {
       const { prompt, systemInstruction, temperature, responseMimeType, responseSchema } = req.body;
       
@@ -93,13 +113,13 @@ async function startServer() {
 
   // Convert pasted WhatsApp order text into a reviewable draft. This endpoint
   // never writes an order; the user must review and save it in the normal form.
-  app.post('/api/orders/parse-text', async (req, res) => {
+  app.post('/api/orders/parse-text', blockExternalApisDuringFiscalSimulation, async (req, res) => {
     const result = await handleOrderTextDraftRequest(req.header('authorization') || '', req.body?.text);
     return res.status(result.status).json(result.body);
   });
 
   // Proxy CNPJ queries directly to BrasilAPI (Receita Federal)
-  app.get('/api/cnpj/:cnpj', async (req, res) => {
+  app.get('/api/cnpj/:cnpj', blockExternalApisDuringFiscalSimulation, async (req, res) => {
     try {
       const cnpj = req.params.cnpj.replace(/\D/g, '');
       if (cnpj.length !== 14) {
@@ -201,8 +221,11 @@ async function startServer() {
   }
 
   const port = 3000;
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`Server is running at http://0.0.0.0:${port}`);
+  const fiscalDemo = process.env.NODE_ENV === 'development'
+    && process.env.VITE_FISCAL_SIMULATION === 'true';
+  const host = fiscalDemo ? '127.0.0.1' : '0.0.0.0';
+  app.listen(port, host, () => {
+    console.log(`Server is running at http://${host}:${port}`);
   });
 }
 

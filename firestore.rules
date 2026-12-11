@@ -56,6 +56,21 @@ service cloud.firestore {
           || profile().get('permissoes', {}).get(name, defaultValue) == true));
     }
 
+    function fiscalOperatorForTenant(tenantId, permissionName) {
+      let member = profile();
+      let operatorPath = /databases/$(database)/documents/fiscal_demo_operators/$(request.auth.uid);
+      let operator = get(operatorPath).data;
+      return signedIn() && member.id == request.auth.uid
+        && member.ativo == true
+        && member.email == request.auth.token.email
+        && tenantId is string && tenantId == member.empresaRepresentacaoId
+        && (member.role == 'Administrador'
+          || member.get('permissoes', {}).get(permissionName, true) == true)
+        && exists(operatorPath)
+        && operator.get('enabled', false) == true
+        && operator.get('empresaRepresentacaoId', '') == tenantId;
+    }
+
     function canManageUsers() {
       return permissionEnabled('gerenciarUsuarios', false);
     }
@@ -273,7 +288,11 @@ service cloud.firestore {
         && data.valorTotal is number && data.valorTotal >= 0
         && data.comissaoPercentual is number && data.comissaoPercentual >= 0 && data.comissaoPercentual <= 100
         && data.valorComissao is number && data.valorComissao >= 0
-        && data.status in ['Rascunho', 'Pendente', 'Faturado', 'Pago', 'Cancelado']
+        && (!data.keys().hasAny(['operationType'])
+          || data.operationType in ['representacao', 'revenda_propria'])
+        && (data.get('operationType', 'representacao') == 'revenda_propria'
+          ? data.status in ['Aguardando aprovação', 'Aprovado', 'Cancelado']
+          : data.status in ['Rascunho', 'Pendente', 'Faturado', 'Pago', 'Cancelado'])
         && data.createdByUserId is string && data.createdByUserId.size() > 0
         && data.createdByUserId.size() <= 128
         && (!data.keys().hasAny(['statusComissao'])
@@ -724,18 +743,24 @@ service cloud.firestore {
     match /pedidos/{id} {
       allow get, list: if canReadOrder(resource.data);
       allow create: if validOrder(request.resource.data, id)
-        && permissionEnabled('criarPedidos', true)
-        && canAccessTenant(request.resource.data.empresaRepresentacaoId)
-        && request.resource.data.createdByUserId == request.auth.uid;
+        && request.resource.data.createdByUserId == request.auth.uid
+        && (request.resource.data.get('operationType', 'representacao') != 'revenda_propria'
+          ? permissionEnabled('criarPedidos', true)
+            && canAccessTenant(request.resource.data.empresaRepresentacaoId)
+          : fiscalOperatorForTenant(request.resource.data.empresaRepresentacaoId, 'criarPedidos'));
       allow update: if validOrder(request.resource.data, id)
         && request.resource.data.empresaRepresentacaoId == resource.data.empresaRepresentacaoId
         && request.resource.data.createdByUserId == resource.data.createdByUserId
-        && canAccessTenant(resource.data.empresaRepresentacaoId)
-        && permissionEnabled('editarPedidos', true)
-        && (isTenantAdmin()
-          || validRepresentativeOrderFinancialChanges());
+        && request.resource.data.get('operationType', 'representacao')
+          == resource.data.get('operationType', 'representacao')
+        && (resource.data.get('operationType', 'representacao') == 'revenda_propria'
+          ? fiscalOperatorForTenant(resource.data.empresaRepresentacaoId, 'editarPedidos')
+          : canAccessTenant(resource.data.empresaRepresentacaoId)
+            && permissionEnabled('editarPedidos', true)
+            && (isTenantAdmin() || validRepresentativeOrderFinancialChanges()));
       allow delete: if permissionEnabled('excluirPedidos', false)
         && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+        && resource.data.get('operationType', 'representacao') != 'revenda_propria'
         && (isTenantAdmin() || ownsOrder(resource.data));
     }
 

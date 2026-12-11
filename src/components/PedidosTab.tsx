@@ -7,6 +7,9 @@ import { motion, AnimatePresence } from 'motion/react';
 import CatalogViewerModal from './CatalogViewerModal';
 import { getPdfFromIndexedDB } from '../lib/pdfStorage';
 import { auth } from '../firebase';
+import { fiscalDemoEnabled } from '../firebase-app';
+import { RESALE } from '../fiscalSimulation';
+import FiscalSimulationPanel from './FiscalSimulationPanel';
 import type { OrderTextDraft } from '../orderTextDraft';
 import { buildOrderEmailGreeting, buildOrderEmailMailtoUrl, createOrderEmailPayload, fetchAuthorizedOrderPdf, measureSerializedRequestBytes, MAX_ORDER_EMAIL_REQUEST_BYTES, orderEmailSendFailureMessage, safeOrderEmailPdfFilename } from '../orderEmailClientLogic.mjs';
 import { buildOrderItemFromProduct, findEquivalentCatalogProduct, getCatalogSearchMatches, matchesSearch, suggestCatalogProductCode } from '../productCatalogLogic.mjs';
@@ -136,8 +139,9 @@ interface PedidosTabProps {
   produtos: Produto[];
   activePedidoToEdit: Pedido | null;
   onClearActiveEdit: () => void;
-  onAdd: (pedido: Pedido) => void;
+  onAdd: (pedido: Pedido) => void | Promise<void>;
   onEdit: (pedido: Pedido) => void | Promise<void>;
+  onApproveFiscalResale: (id: string) => Promise<void>;
   onDelete: (id: string) => void;
   empresaRepresentacao?: any;
   currentUser?: any;
@@ -153,6 +157,7 @@ export default function PedidosTab({
   onClearActiveEdit,
   onAdd,
   onEdit,
+  onApproveFiscalResale,
   onDelete,
   empresaRepresentacao,
   currentUser,
@@ -166,6 +171,31 @@ export default function PedidosTab({
   const [parsedOrderTextDraft, setParsedOrderTextDraft] = useState<OrderTextDraft | null>(null);
   const [isParsingOrderText, setIsParsingOrderText] = useState(false);
   const [orderTextDraftError, setOrderTextDraftError] = useState('');
+  const [operationType, setOperationType] = useState<Pedido['operationType']>('representacao');
+  const [fiscalOperatorAllowed, setFiscalOperatorAllowed] = useState(false);
+  const [isApprovingResaleId, setIsApprovingResaleId] = useState<string | null>(null);
+  const [fiscalAccessError, setFiscalAccessError] = useState('');
+  const [activeFiscalPanelOrderId, setActiveFiscalPanelOrderId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!fiscalDemoEnabled || !auth.currentUser) {
+      setFiscalOperatorAllowed(false);
+      return;
+    }
+    const controller = new AbortController();
+    void auth.currentUser.getIdToken().then(async (token) => {
+      const response = await fetch('/api/fiscal-demo/access', {
+        signal: controller.signal,
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error('Não foi possível confirmar o acesso fiscal local.');
+      const payload = await response.json() as { allowed?: boolean };
+      if (!controller.signal.aborted) setFiscalOperatorAllowed(payload.allowed === true);
+    }).catch(() => {
+      if (!controller.signal.aborted) setFiscalOperatorAllowed(false);
+    });
+    return () => controller.abort();
+  }, [currentUser?.id]);
 
   const handleOpenCatalog = async (rep: Representada) => {
     let url = rep.catalogoUrl;
@@ -733,6 +763,7 @@ export default function PedidosTab({
 
   const resetForm = () => {
     setEditingId(null);
+    setOperationType('representacao');
     setNumeroPedido('');
     setClienteId('');
     setRepresentadaId('');
@@ -767,6 +798,7 @@ export default function PedidosTab({
 
   const handleLoadForEdit = (p: Pedido) => {
     setEditingId(p.id);
+    setOperationType(p.operationType || 'representacao');
     setNumeroPedido(p.numeroPedido);
     setClienteId(p.clienteId);
     setRepresentadaId(p.representadaId);
@@ -846,6 +878,10 @@ export default function PedidosTab({
     : '';
 
   const handleOpenEmailModal = (p: Pedido) => {
+    if (fiscalDemoEnabled || p.operationType === RESALE) {
+      setEmailMarkWarning('Envio de e-mail fica indisponível durante a simulação local.');
+      return;
+    }
     const cli = clientes.find(c => c.id === p.clienteId);
     const rep = representadas.find(r => r.id === p.representadaId);
     
@@ -924,6 +960,7 @@ ${empresaNome}`;
   };
 
   const handleSendWhatsApp = (p: Pedido) => {
+    if (fiscalDemoEnabled || p.operationType === RESALE) return;
     setWhatsappOpened(false);
     setWhatsappModalPedido(p);
   };
@@ -1056,8 +1093,13 @@ ${empresaNome}`;
     }
   };
 
-  const handleSubmitPedido = (e: React.FormEvent) => {
+  const handleSubmitPedido = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (operationType === RESALE && (!fiscalDemoEnabled || !fiscalOperatorAllowed || !navigator.onLine)) {
+      setValidationError('A revenda própria só pode ser salva por operador autorizado com o emulador local conectado.');
+      return;
+    }
 
     if (!numeroPedido.trim() || !clienteId || !representadaId) {
       setValidationError('Por favor, preencha o número do pedido, selecione o cliente e selecione a representada.');
@@ -1089,7 +1131,7 @@ ${empresaNome}`;
     const freightFields = buildOrderFreightFields(opcaoFrete, vFrete);
 
     // For non-admins, ensure the commission is exactly the default of the represented company
-    let percComissao = parseFloat(String(comissaoPercentual));
+    let percComissao = operationType === RESALE ? 0 : parseFloat(String(comissaoPercentual));
     if (currentUser?.role !== 'Administrador') {
       const repSelected = representadas.find(r => r.id === representadaId);
       if (repSelected) {
@@ -1105,8 +1147,11 @@ ${empresaNome}`;
     // Commission calculated on product subtotal, avoiding taxing commission on freight
     const valorComissaoCalculado = subtotal * (percComissao / 100);
 
+    const existingOrder = editingId ? pedidos.find((pedido) => pedido.id === editingId) : undefined;
     const finalPedido: Pedido = {
       id: editingId || `ped-${Date.now()}`,
+      ...(operationType ? { operationType } : {}),
+      ...(operationType === RESALE ? { version: Math.max(1, existingOrder?.version || 0) + 1 } : {}),
       numeroPedido: numeroPedido.trim(),
       clienteId,
       representadaId,
@@ -1125,18 +1170,32 @@ ${empresaNome}`;
       valorTotal: totalFinal,
       comissaoPercentual: percComissao,
       valorComissao: valorComissaoCalculado,
-      status,
+      status: operationType === RESALE
+        ? (editingId ? status : 'Aguardando aprovação')
+        : status,
       observacoes: observacoes.trim() || undefined,
       condicoesPagamento: condicoesPagamento.trim() || undefined,
     };
 
-    if (editingId) {
-      onEdit(finalPedido);
-    } else {
-      onAdd(finalPedido);
+    try {
+      if (editingId) await onEdit(finalPedido);
+      else await onAdd(finalPedido);
+      resetForm();
+    } catch (error) {
+      setValidationError(error instanceof Error ? error.message : 'Não foi possível salvar o pedido.');
     }
+  };
 
-    resetForm();
+  const approveFiscalResale = async (pedido: Pedido) => {
+    setIsApprovingResaleId(pedido.id);
+    setFiscalAccessError('');
+    try {
+      await onApproveFiscalResale(pedido.id);
+    } catch (error) {
+      setFiscalAccessError(error instanceof Error ? error.message : 'Não foi possível aprovar a revenda no emulador.');
+    } finally {
+      setIsApprovingResaleId(null);
+    }
   };
 
   const handleExportCSV = () => {
@@ -1403,6 +1462,30 @@ ${empresaNome}`;
                   
                   {/* Dados Gerais do Pedido */}
                   <form onSubmit={handleSubmitPedido} id="ped-form-elem" className="lg:col-span-8 space-y-4">
+                    {(fiscalDemoEnabled && fiscalOperatorAllowed && !editingId) && (
+                      <label className="flex flex-col gap-1 text-xs font-bold text-slate-600">
+                        Tipo de operação
+                        <select
+                          aria-label="Tipo de operação"
+                          className="rounded-lg border border-slate-200 p-2"
+                          value={operationType || 'representacao'}
+                          onChange={(event) => {
+                            const next = event.target.value === RESALE ? RESALE : 'representacao';
+                            setOperationType(next);
+                            setStatus(next === RESALE ? 'Aguardando aprovação' : 'Pendente');
+                            setComissaoPercentual(next === RESALE ? 0 : 5);
+                          }}
+                        >
+                          <option value="representacao">Representação</option>
+                          <option value={RESALE}>Revenda própria (simulação local)</option>
+                        </select>
+                      </label>
+                    )}
+                    {operationType === RESALE && (
+                      <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                        Fluxo fiscal de demonstração: usa somente Auth/Firestore emuladores. Nenhum envio ou emissão real é feito.
+                      </p>
+                    )}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       
                       {/* Código/Nº do Pedido */}
@@ -1565,7 +1648,14 @@ ${empresaNome}`;
                       </div>
 
                       {/* Status do Pedido */}
-                      <div className="space-y-1">
+                      {operationType === RESALE ? (
+                        <div className="space-y-1">
+                          <span className="block text-xs font-mono uppercase text-slate-500">Status da revenda própria</span>
+                          <p className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-700">
+                            {status} · aprovação pelo fluxo fiscal local
+                          </p>
+                        </div>
+                      ) : <div className="space-y-1">
                         <label className="block text-xs font-mono uppercase text-slate-500">Status do Pedido <span className="text-red-500">*</span></label>
                         <select 
                           value={status}
@@ -1578,7 +1668,7 @@ ${empresaNome}`;
                           <option value="Pago">Comissão Recebida (Pago)</option>
                           <option value="Cancelado">Cancelado</option>
                         </select>
-                      </div>
+                      </div>}
 
                     </div>
 
@@ -2407,7 +2497,9 @@ ${empresaNome}`;
               const cli = clientes.find(c => c.id === p.clienteId);
               const rep = representadas.find(r => r.id === p.representadaId);
 
-              const badgeColor = 
+              const badgeColor =
+                p.status === 'Aprovado' ? 'text-emerald-700 bg-emerald-50 border-emerald-200' :
+                p.status === 'Aguardando aprovação' ? 'text-amber-700 bg-amber-50 border-amber-200' :
                 p.status === 'Pago' ? 'text-emerald-700 bg-emerald-50 border-emerald-200' :
                 p.status === 'Faturado' ? 'text-blue-700 bg-blue-50 border-blue-200' :
                 p.status === 'Pendente' ? 'text-amber-700 bg-amber-50 border-amber-200' :
@@ -2426,19 +2518,23 @@ ${empresaNome}`;
                     </div>
 
                     <div className="flex items-center gap-2 flex-wrap">
-                      <select
-                        aria-label={`Alterar status do pedido ${p.numeroPedido}`}
-                        value={p.status}
-                        onChange={(event) => onEdit({ ...p, status: event.target.value as PedidoStatus })}
-                        className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-200 ${badgeColor}`}
-                        title="Alterar status do pedido"
-                      >
-                        <option value="Rascunho">Rascunho</option>
-                        <option value="Pendente">Pendente</option>
-                        <option value="Faturado">Faturado</option>
-                        <option value="Pago">Pago</option>
-                        <option value="Cancelado">Cancelado</option>
-                      </select>
+                      {p.operationType === RESALE ? (
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${badgeColor}`}>{p.status}</span>
+                      ) : (
+                        <select
+                          aria-label={`Alterar status do pedido ${p.numeroPedido}`}
+                          value={p.status}
+                          onChange={(event) => void onEdit({ ...p, status: event.target.value as PedidoStatus })}
+                          className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-200 ${badgeColor}`}
+                          title="Alterar status do pedido"
+                        >
+                          <option value="Rascunho">Rascunho</option>
+                          <option value="Pendente">Pendente</option>
+                          <option value="Faturado">Faturado</option>
+                          <option value="Pago">Pago</option>
+                          <option value="Cancelado">Cancelado</option>
+                        </select>
+                      )}
                       {p.foiEnviado && p.status !== 'Faturado' && (
                         <span
                           title={p.enviadoVia ? `Enviado por ${p.enviadoVia}` : 'Pedido enviado'}
@@ -2479,28 +2575,30 @@ ${empresaNome}`;
                             ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
                             : <Printer className="w-3.5 h-3.5" />}
                         </button>
-                        <button 
-                          onClick={() => handleOpenEmailModal(p)}
-                          className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-slate-50 rounded transition-colors cursor-pointer"
-                          title="Enviar por E-mail"
-                        >
-                          <Mail className="w-3.5 h-3.5" />
-                        </button>
-                        <button 
-                          onClick={() => handleSendWhatsApp(p)}
-                          className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-slate-50 rounded transition-colors cursor-pointer"
-                          title="Enviar via WhatsApp"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
-                        </button>
-                        <button 
+                        {!fiscalDemoEnabled && p.operationType !== RESALE && <>
+                          <button
+                            onClick={() => handleOpenEmailModal(p)}
+                            className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-slate-50 rounded transition-colors cursor-pointer"
+                            title="Enviar por E-mail"
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleSendWhatsApp(p)}
+                            className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-slate-50 rounded transition-colors cursor-pointer"
+                            title="Enviar via WhatsApp"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+                          </button>
+                        </>}
+                        {(p.operationType !== RESALE || fiscalOperatorAllowed) && <button
                           onClick={() => handleLoadForEdit(p)}
                           className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-slate-50 rounded transition-colors cursor-pointer"
                           title="Editar"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                        <button 
+                        </button>}
+                        {p.operationType !== RESALE && <button
                           onClick={() => {
                             if (confirm(`Excluir permanentemente o pedido #${p.numeroPedido}?`)) {
                               onDelete(p.id);
@@ -2510,7 +2608,7 @@ ${empresaNome}`;
                           title="Excluir"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        </button>}
                       </div>
                     </div>
                   </div>
@@ -2519,6 +2617,35 @@ ${empresaNome}`;
                     <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-800">
                       {orderPdfDownloadError.message}
                     </p>
+                  )}
+
+                  {p.operationType === RESALE && fiscalDemoEnabled && fiscalOperatorAllowed && (
+                    <section className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/50 p-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold text-amber-950">Revenda própria · {p.status}</span>
+                        {p.status === 'Aguardando aprovação' && (
+                          <button
+                            type="button"
+                            disabled={isApprovingResaleId === p.id}
+                            onClick={() => void approveFiscalResale(p)}
+                            className="rounded-lg bg-amber-700 px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-60"
+                          >
+                            {isApprovingResaleId === p.id ? 'Aprovando…' : 'Aprovar revenda'}
+                          </button>
+                        )}
+                        {p.status === 'Aprovado' && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveFiscalPanelOrderId((current) => current === p.id ? null : p.id)}
+                            className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-[11px] font-bold text-amber-950"
+                          >
+                            {activeFiscalPanelOrderId === p.id ? 'Fechar simulação' : 'Abrir simulação fiscal'}
+                          </button>
+                        )}
+                      </div>
+                      {fiscalAccessError && <p role="alert" className="text-xs text-red-700">{fiscalAccessError}</p>}
+                      {activeFiscalPanelOrderId === p.id && p.status === 'Aprovado' && <FiscalSimulationPanel order={p} />}
+                    </section>
                   )}
 
                   {/* Informações de Vendas */}

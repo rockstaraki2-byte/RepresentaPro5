@@ -79,9 +79,12 @@ export interface OrderItem {
   variacao?: string;
 }
 
-export type PedidoStatus = 'Rascunho' | 'Pendente' | 'Faturado' | 'Pago' | 'Cancelado';
+export type PedidoStatus = 'Rascunho' | 'Pendente' | 'Faturado' | 'Pago' | 'Cancelado'
+  | 'Aguardando aprovação' | 'Aprovado';
 
 export interface Pedido {
+  operationType?: 'representacao' | 'revenda_propria';
+  version?: number;
   id: string;
   numeroPedido: string;
   clienteId: string;

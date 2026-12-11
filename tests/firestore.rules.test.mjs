@@ -118,6 +118,8 @@ beforeEach(async () => {
     await setDoc(doc(db, 'usuarios', 'rep-a-uid'), profile('rep-a-uid', 'rep-a@example.com', 'tenant-a', 'Representante'));
     await setDoc(doc(db, 'usuarios', 'finance-a-uid'), profile('finance-a-uid', 'finance-a@example.com', 'tenant-a', 'Vendedor', { verFinanceiro: true }));
     await setDoc(doc(db, 'usuarios', 'no-leads-uid'), profile('no-leads-uid', 'no-leads@example.com', 'tenant-a', 'Vendedor', { verLeads: false, editarLeads: false }));
+    await setDoc(doc(db, 'fiscal_demo_operators', 'seller-a-uid'), { enabled: true, empresaRepresentacaoId: 'tenant-a' });
+    await setDoc(doc(db, 'fiscal_demo_operators', 'admin-b'), { enabled: true, empresaRepresentacaoId: 'tenant-a' });
     await setDoc(doc(db, 'clientes', 'client-a'), client('client-a', 'tenant-a'));
     await setDoc(doc(db, 'clientes', 'client-b'), client('client-b', 'tenant-b'));
     await setDoc(doc(db, 'representadas', 'rep-a'), { id: 'rep-a', empresaRepresentacaoId: 'tenant-a' });
@@ -150,6 +152,10 @@ beforeEach(async () => {
       valorTotal: 100,
       comissaoPercentual: 1,
       valorComissao: 1,
+    });
+    await setDoc(doc(db, 'pedidos', 'resale-immutable'), {
+      ...order('resale-immutable', 'tenant-a', 'seller-a-uid'),
+      operationType: 'revenda_propria', version: 1, status: 'Aguardando aprovação',
     });
     await setDoc(doc(db, 'leads', 'lead-seller-a'), lead('lead-seller-a', 'tenant-a', 'seller-a-uid'));
     await setDoc(doc(db, 'leads', 'lead-seller-b'), lead('lead-seller-b', 'tenant-a', 'someone-else'));
@@ -322,7 +328,7 @@ test('limits a seller to orders they created', async () => {
     where('createdByUserId', 'in', ['seller-a-uid']),
   );
   const results = await assertSucceeds(getDocs(ownOrders));
-  assert.deepEqual(results.docs.map((item) => item.id), ['order-seller-a']);
+  assert.deepEqual(results.docs.map((item) => item.id), ['order-seller-a', 'resale-immutable']);
   await assertFails(getDocs(query(collection(db, 'pedidos'), where('empresaRepresentacaoId', '==', 'tenant-a'))));
   await assertFails(getDoc(doc(db, 'pedidos', 'order-seller-b')));
 });
@@ -356,6 +362,50 @@ test('validates cubage mode and volume consistently at the Firestore boundary', 
   const saved = await assertSucceeds(getDoc(updateRef));
   assert.equal(saved.data().cubagemModo, 'calculado');
   assert.equal(saved.data().volumeTotalM3, 4.2);
+});
+
+test('restricts own-resale orders to a granted operator in the active tenant', async () => {
+  const db = environment.authenticatedContext('seller-a-uid', {
+    email: 'seller-a@example.com', email_verified: true,
+  }).firestore();
+  const resale = {
+    ...order('resale-owner-a', 'tenant-a', 'seller-a-uid'),
+    operationType: 'revenda_propria',
+    version: 1,
+    status: 'Aguardando aprovação',
+  };
+  const ref = doc(db, 'pedidos', resale.id);
+  await assertSucceeds(setDoc(ref, resale));
+  await assertSucceeds(updateDoc(ref, { status: 'Aprovado', version: 2 }));
+  assert.equal((await assertSucceeds(getDoc(ref))).data().status, 'Aprovado');
+});
+
+test('denies own-resale creation without a same-tenant fiscal grant', async () => {
+  const noGrantDb = environment.authenticatedContext('seller-order-editor-uid', {
+    email: 'seller-order-editor@example.com', email_verified: true,
+  }).firestore();
+  await assertFails(setDoc(doc(noGrantDb, 'pedidos', 'resale-no-grant'), {
+    ...order('resale-no-grant', 'tenant-a', 'seller-order-editor-uid'),
+    operationType: 'revenda_propria', version: 1, status: 'Aguardando aprovação',
+  }));
+
+  const crossTenantDb = environment.authenticatedContext('admin-b', {
+    email: 'admin-b@example.com', email_verified: true,
+  }).firestore();
+  await assertFails(setDoc(doc(crossTenantDb, 'pedidos', 'resale-cross-tenant'), {
+    ...order('resale-cross-tenant', 'tenant-b', 'admin-b'),
+    operationType: 'revenda_propria', version: 1, status: 'Aguardando aprovação',
+  }));
+});
+
+test('keeps representation status rules and prevents changing operation type or deleting resale', async () => {
+  const db = environment.authenticatedContext('seller-a-uid', {
+    email: 'seller-a@example.com', email_verified: true,
+  }).firestore();
+  const ref = doc(db, 'pedidos', 'resale-immutable');
+  await assertFails(updateDoc(ref, { status: 'Faturado' }));
+  await assertFails(updateDoc(ref, { operationType: 'representacao', status: 'Pendente' }));
+  await assertFails(deleteDoc(ref));
 });
 
 test('lets a representative save an item edit to their own order without changing commission controls', async () => {
