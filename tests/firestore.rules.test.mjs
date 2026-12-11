@@ -948,6 +948,27 @@ test('converts a lead through one linked client and rejects cross-tenant links',
   await assertFails(updateDoc(linkedClientRef, { nomeFantasia: 'Nome incompatível' }));
   await assertFails(updateDoc(leadRef, { nomeFantasia: 'Alteração após converter' }));
 
+  const legacyLeadId = 'lead-legacy-retry';
+  const legacyClient = {
+    ...client(legacyLeadId, 'tenant-a'),
+    nomeFantasia: `Lead ${legacyLeadId}`,
+    leadOrigemId: legacyLeadId,
+  };
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await setDoc(doc(adminDb, 'leads', legacyLeadId), lead(legacyLeadId, 'tenant-a', 'seller-a-uid'));
+    await setDoc(doc(adminDb, 'clientes', legacyLeadId), legacyClient);
+  });
+  await assertSucceeds(updateDoc(doc(sellerDb, 'leads', legacyLeadId), {
+    etapa: 'Convertido',
+    clienteConvertidoId: legacyLeadId,
+    convertidoEm: '2026-10-26T11:05:00.000Z',
+    atualizadoEm: '2026-10-26T11:05:00.000Z',
+  }));
+  const unchangedLegacyClient = await assertSucceeds(getDoc(doc(sellerDb, 'clientes', legacyLeadId)));
+  assert.deepEqual(unchangedLegacyClient.data(), legacyClient);
+  assert.equal('codigoComercial' in unchangedLegacyClient.data(), false);
+
   const adminDb = environment.authenticatedContext('system-admin-uid', {
     email: 'rockstaraki2@gmail.com',
     email_verified: true,

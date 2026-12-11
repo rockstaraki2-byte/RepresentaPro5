@@ -37,6 +37,7 @@ import type {
   CommissionRule,
 } from './types';
 import { prepareLeadForCreate } from './leadFirestorePayload';
+import { resolveLeadConversionClient } from './leadConversionLogic.mjs';
 import {
   COMMERCIAL_CREATE_OFFLINE_MESSAGE,
   COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE,
@@ -543,8 +544,14 @@ export class LeadConversionError extends Error {
 
 /** Creates a linked customer first, then finalizes the lead conversion. */
 export async function convertLeadToCliente(lead: Lead, cliente: Cliente): Promise<Cliente> {
-  const linkedCliente = { ...cliente, leadOrigemId: lead.id };
-  const savedClient = await createClienteWithCommercialCode(linkedCliente);
+  const linkedClientSnapshot = await getDocFromServer(doc(db, 'clientes', lead.id));
+  const existingLinkedClient = linkedClientSnapshot.exists()
+    ? { ...linkedClientSnapshot.data(), id: linkedClientSnapshot.id } as Cliente
+    : null;
+  const linkedCliente = resolveLeadConversionClient(existingLinkedClient, lead, cliente);
+  const savedClient = existingLinkedClient
+    ? linkedCliente
+    : await createClienteWithCommercialCode(linkedCliente);
 
   try {
     await updateDoc(doc(db, 'leads', lead.id), removeUndefinedFields(lead));
