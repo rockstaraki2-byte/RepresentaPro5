@@ -83,6 +83,18 @@ const commissionRule = (id, company, createdBy, patch = {}) => ({
   ...patch,
 });
 
+const monthlyGoal = (ownerUserId, company, yearMonth, amount, patch = {}) => {
+  const id = `meta-${company}-${ownerUserId}-${yearMonth}`;
+  return {
+    id,
+    ownerUserId,
+    empresaRepresentacaoId: company,
+    anoMes: yearMonth,
+    metaMensal: amount,
+    ...patch,
+  };
+};
+
 const lead = (id, company, owner) => ({
   id,
   empresaRepresentacaoId: company,
@@ -116,7 +128,10 @@ beforeEach(async () => {
     await setDoc(doc(db, 'usuarios', 'manager-a-uid'), profile('manager-a-uid', 'manager-a@example.com', 'tenant-a', 'Vendedor', { gerenciarUsuarios: true }));
     await setDoc(doc(db, 'usuarios', 'admin-b'), profile('admin-b', 'admin-b@example.com', 'tenant-b', 'Administrador'));
     await setDoc(doc(db, 'usuarios', 'rep-a-uid'), profile('rep-a-uid', 'rep-a@example.com', 'tenant-a', 'Representante'));
+    await setDoc(doc(db, 'usuarios', 'rep-finance-uid'), profile('rep-finance-uid', 'rep-finance@example.com', 'tenant-a', 'Representante', { verComissoes: true }));
     await setDoc(doc(db, 'usuarios', 'finance-a-uid'), profile('finance-a-uid', 'finance-a@example.com', 'tenant-a', 'Vendedor', { verFinanceiro: true }));
+    await setDoc(doc(db, 'usuarios', 'finance-b-uid'), profile('finance-b-uid', 'finance-b@example.com', 'tenant-a', 'Vendedor', { verFinanceiro: true }));
+    await setDoc(doc(db, 'usuarios', 'finance-tenant-b-uid'), profile('finance-tenant-b-uid', 'finance-tenant-b@example.com', 'tenant-b', 'Vendedor', { verFinanceiro: true }));
     await setDoc(doc(db, 'usuarios', 'no-leads-uid'), profile('no-leads-uid', 'no-leads@example.com', 'tenant-a', 'Vendedor', { verLeads: false, editarLeads: false }));
     await setDoc(doc(db, 'clientes', 'client-a'), client('client-a', 'tenant-a'));
     await setDoc(doc(db, 'clientes', 'client-b'), client('client-b', 'tenant-b'));
@@ -256,6 +271,63 @@ test('scopes commission rules to finance users and restricts rule writes to tena
   await assertSucceeds(updateDoc(doc(managerDb, 'regras_comissao', rule.id), { percentual: 9, atualizadoEm: '2026-10-28T11:00:00.000Z' }));
   await assertFails(deleteDoc(doc(financeDb, 'regras_comissao', rule.id)));
   await assertSucceeds(deleteDoc(doc(managerDb, 'regras_comissao', rule.id)));
+});
+
+test('lets a finance-enabled user create and edit only their own monthly goal in their tenant', async () => {
+  const ownerDb = environment.authenticatedContext('finance-a-uid', {
+    email: 'finance-a@example.com', email_verified: true,
+  }).firestore();
+  const otherUserDb = environment.authenticatedContext('finance-b-uid', {
+    email: 'finance-b@example.com', email_verified: true,
+  }).firestore();
+  const otherTenantDb = environment.authenticatedContext('finance-tenant-b-uid', {
+    email: 'finance-tenant-b@example.com', email_verified: true,
+  }).firestore();
+  const representativeDb = environment.authenticatedContext('rep-finance-uid', {
+    email: 'rep-finance@example.com', email_verified: true,
+  }).firestore();
+  const unprivilegedDb = environment.authenticatedContext('seller-a-uid', {
+    email: 'seller-a@example.com', email_verified: true,
+  }).firestore();
+  const goal = monthlyGoal('finance-a-uid', 'tenant-a', '2026-12', 25000);
+
+  await assertSucceeds(setDoc(doc(ownerDb, 'meta', goal.id), goal));
+  await assertSucceeds(updateDoc(doc(ownerDb, 'meta', goal.id), { metaMensal: 32000 }));
+  const afterReload = await assertSucceeds(getDoc(doc(ownerDb, 'meta', goal.id)));
+  assert.equal(afterReload.data().metaMensal, 32000);
+
+  await assertFails(updateDoc(doc(otherUserDb, 'meta', goal.id), { metaMensal: 99000 }));
+  await assertFails(setDoc(doc(otherUserDb, 'meta', 'meta-tenant-a-finance-a-uid-2026-12'), goal));
+
+  const crossTenantGoal = monthlyGoal('finance-a-uid', 'tenant-b', '2026-12', 40000);
+  await assertFails(setDoc(doc(ownerDb, 'meta', crossTenantGoal.id), crossTenantGoal));
+  await assertFails(setDoc(doc(otherTenantDb, 'meta', goal.id), goal));
+  const representativeGoal = monthlyGoal('rep-finance-uid', 'tenant-a', '2026-12', 18000);
+  await assertSucceeds(setDoc(doc(representativeDb, 'meta', representativeGoal.id), representativeGoal));
+  const unprivilegedGoal = monthlyGoal('seller-a-uid', 'tenant-a', '2026-12', 18000);
+  await assertFails(setDoc(doc(unprivilegedDb, 'meta', unprivilegedGoal.id), unprivilegedGoal));
+
+  await assertFails(setDoc(doc(ownerDb, 'meta', 'meta-tenant-a-finance-a-uid-2026-11'), monthlyGoal('finance-a-uid', 'tenant-a', '2026-11', 0)));
+  await assertFails(updateDoc(doc(ownerDb, 'meta', goal.id), { metaMensal: -1 }));
+  await assertFails(updateDoc(doc(ownerDb, 'meta', goal.id), { metaMensal: '32000' }));
+  await assertFails(updateDoc(doc(ownerDb, 'meta', goal.id), { anoMes: '2026-13' }));
+  await assertFails(updateDoc(doc(ownerDb, 'meta', goal.id), { empresaRepresentacaoId: 'tenant-b' }));
+  await assertFails(updateDoc(doc(ownerDb, 'meta', goal.id), { ownerUserId: 'finance-b-uid' }));
+});
+
+test('keeps legacy company goals readable but read-only', async () => {
+  const financeDb = environment.authenticatedContext('finance-a-uid', {
+    email: 'finance-a@example.com', email_verified: true,
+  }).firestore();
+  const legacy = { id: 'meta-tenant-a', empresaRepresentacaoId: 'tenant-a', anoMes: '2026-09', metaMensal: 180000 };
+
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), 'meta', legacy.id), legacy);
+  });
+
+  const existing = await assertSucceeds(getDoc(doc(financeDb, 'meta', legacy.id)));
+  assert.equal(existing.data().metaMensal, 180000);
+  await assertFails(updateDoc(doc(financeDb, 'meta', legacy.id), { metaMensal: 200000 }));
 });
 
 test('lets a tenant administrator manage only profiles in the same tenant', async () => {

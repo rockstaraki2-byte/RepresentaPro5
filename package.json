@@ -20,6 +20,7 @@
     "test:order-cubage": "node --test tests/order-cubage.test.mjs",
     "test:order-copy": "node --import tsx --test tests/order-copy-visibility.test.ts",
     "test:commission-reconciliation": "node --import tsx --test tests/commission-reconciliation.test.ts",
+    "test:monthly-goal": "node --test tests/monthly-goal.test.mjs",
     "test:rai": "node --import tsx --test tests/rai-core.test.ts",
     "test:firestore-rules": "npx --yes firebase-tools@14.27.0 emulators:exec --project demo-representapro-security --only firestore \"node tests/firestore.rules.test.mjs\"",
     "audit:firestore-tenants": "node scripts/audit-firestore-tenant-readiness.mjs",
