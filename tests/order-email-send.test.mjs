@@ -461,14 +461,17 @@ describe('server-side request validation and authorization', () => {
     }
   });
 
-  it('requires edit permission and ownership or tenant-admin authority to send', () => {
+  it('requires edit permission for sellers and representatives; tenant admins can send any tenant order', () => {
     const ownOrder = { createdByUserId: FAKE_UID };
+    const anotherCreatorOrder = { createdByUserId: 'another-user' };
     assert.equal(canSendOrderEmail({ role: 'Vendedor', permissoes: { criarPedidos: false, editarPedidos: false, verTodasVendas: false } }, ownOrder, FAKE_UID), false);
     assert.equal(canSendOrderEmail({ role: 'Vendedor', permissoes: { criarPedidos: true, editarPedidos: false, verTodasVendas: false } }, ownOrder, FAKE_UID), false);
     assert.equal(canSendOrderEmail({ role: 'Vendedor', permissoes: { criarPedidos: false, editarPedidos: true, verTodasVendas: false } }, ownOrder, FAKE_UID), true);
-    assert.equal(canSendOrderEmail({ role: 'Vendedor', permissoes: { criarPedidos: true, verTodasVendas: true } }, { createdByUserId: 'someone-else' }, FAKE_UID), false);
-    assert.equal(canSendOrderEmail({ role: 'Representante', permissoes: { criarPedidos: true } }, { createdByUserId: 'someone-else' }, FAKE_UID), false);
-    assert.equal(canSendOrderEmail({ role: 'Administrador' }, { createdByUserId: 'someone-else' }, FAKE_UID), true);
+    assert.equal(canSendOrderEmail({ role: 'Vendedor', permissoes: { editarPedidos: true } }, anotherCreatorOrder, FAKE_UID), true);
+    assert.equal(canSendOrderEmail({ role: 'Representante', permissoes: { editarPedidos: true } }, anotherCreatorOrder, FAKE_UID), true);
+    assert.equal(canSendOrderEmail({ role: 'Vendedor', permissoes: { editarPedidos: false, verTodasVendas: true } }, anotherCreatorOrder, FAKE_UID), false);
+    assert.equal(canSendOrderEmail({ role: 'Representante', permissoes: { criarPedidos: true } }, anotherCreatorOrder, FAKE_UID), true);
+    assert.equal(canSendOrderEmail({ role: 'Administrador' }, anotherCreatorOrder, FAKE_UID), true);
     assert.equal(canSendOrderEmail({ role: 'Unknown', permissoes: { criarPedidos: true } }, ownOrder, FAKE_UID), false);
   });
 
@@ -482,10 +485,24 @@ describe('server-side request validation and authorization', () => {
     assert.equal(canSendOrderEmail(profile, ownOrder, FAKE_UID), false);
   });
 
-  it('does not send another user order with read-all permission alone', async () => {
+  it('allows a same-tenant order editor to send an order created by another user', async () => {
     const documents = makeDocuments();
     documents.usuarios[FAKE_UID].role = 'Representante';
     documents.usuarios[FAKE_UID].permissoes = { editarPedidos: true, verTodasVendas: true };
+    documents.pedidos['order-demo-1'].createdByUserId = 'another-user';
+    let sendCount = 0;
+    const response = await invoke(makeHandler({
+      documents,
+      sendMail: async () => { sendCount += 1; return { accepted: ['client@example.test'], rejected: [] }; },
+    }));
+    assert.equal(response.statusCode, 200);
+    assert.equal(sendCount, 1);
+  });
+
+  it('does not allow read-all permission to send without edit permission', async () => {
+    const documents = makeDocuments();
+    documents.usuarios[FAKE_UID].role = 'Representante';
+    documents.usuarios[FAKE_UID].permissoes = { editarPedidos: false, verTodasVendas: true };
     documents.pedidos['order-demo-1'].createdByUserId = 'another-user';
     let sendCount = 0;
     const response = await invoke(makeHandler({

@@ -142,13 +142,11 @@ function effectivePermission(profile, name, defaultValue) {
 export function canSendOrderEmail(profile, order, uid) {
   if (!['Administrador', 'Representante', 'Vendedor'].includes(profile?.role)) return false;
   const isAdmin = profile.role === 'Administrador';
-  // Sending changes the status of an existing order. Match the Firestore edit
-  // permission used when the UI records that the order was sent.
+  // A same-tenant member with edit permission can update any order in that
+  // tenant. Keep this aligned with the Firestore order update rule (PR #30);
+  // ownership is a visibility constraint, not an extra send permission.
   const canEditOrder = isAdmin || effectivePermission(profile, 'editarPedidos', true);
-  if (!canEditOrder) return false;
-  const ownsOrder = order?.createdByUserId === uid
-    || (typeof profile.legacyId === 'string' && profile.legacyId.length > 0 && order?.createdByUserId === profile.legacyId);
-  return isAdmin || ownsOrder;
+  return canEditOrder;
 }
 
 export function canReadOrderPdf(profile, order, uid) {
