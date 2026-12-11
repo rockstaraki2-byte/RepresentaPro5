@@ -2,6 +2,10 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig} from 'vite';
+import { validateDeploymentEnvironment } from './scripts/deploymentEnvironment.mjs';
+
+const deploymentCheck = validateDeploymentEnvironment(process.env);
+if (!deploymentCheck.ok) throw new Error(deploymentCheck.message);
 
 export default defineConfig(() => {
   return {

@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { EmpresaRepresentacao, Usuario, UserRole, UserPermissions } from '../types';
+import { MODULE_REGISTRY } from '../moduleRegistry.mjs';
+import type { ModuleFlags, ModuleKey } from '../moduleRegistry.mjs';
 import { 
   Building2, 
   Users, 
@@ -37,6 +39,11 @@ interface AdminTabProps {
   onDeleteUsuario: (id: string) => void;
   onSelectEmpresa: (id: string) => void;
   isSystemAdmin: boolean;
+  moduleFlags: ModuleFlags;
+  moduleConfigLoading: boolean;
+  moduleConfigError: string | null;
+  moduleConfigServerConfirmed: boolean;
+  onSetModuleEnabled: (tenantId: string, moduleKey: ModuleKey, enabled: boolean) => Promise<void>;
 }
 
 export default function AdminTab({
@@ -52,6 +59,11 @@ export default function AdminTab({
   onDeleteUsuario,
   onSelectEmpresa,
   isSystemAdmin,
+  moduleFlags,
+  moduleConfigLoading,
+  moduleConfigError,
+  moduleConfigServerConfirmed,
+  onSetModuleEnabled,
 }: AdminTabProps) {
   // Current states (moved to top to be available to all functions and state initializers)
   const activeUser = usuarios.find(u => u.id === currentUserId) || usuarios[0];
@@ -74,7 +86,9 @@ export default function AdminTab({
     return true;
   });
 
-  const [subTab, setSubTab] = useState<'empresas' | 'usuarios'>('usuarios');
+  const [subTab, setSubTab] = useState<'empresas' | 'usuarios' | 'modulos'>('usuarios');
+  const [savingModuleKey, setSavingModuleKey] = useState<ModuleKey | null>(null);
+  const [moduleActionError, setModuleActionError] = useState<string | null>(null);
   
   // Modals editing state
   const [editingEmpresaId, setEditingEmpresaId] = useState<string | null>(null);
@@ -101,6 +115,19 @@ export default function AdminTab({
   });
 
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  const handleModuleToggle = async (moduleKey: ModuleKey, enabled: boolean) => {
+    if (!isSystemAdmin || activeEmpresaId === 'all') return;
+    setSavingModuleKey(moduleKey);
+    setModuleActionError(null);
+    try {
+      await onSetModuleEnabled(activeEmpresaId, moduleKey, enabled);
+    } catch (error: any) {
+      setModuleActionError(error?.message || 'Não foi possível atualizar o módulo.');
+    } finally {
+      setSavingModuleKey(null);
+    }
+  };
 
   const handleLogoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -255,7 +282,9 @@ export default function AdminTab({
         verClientes: true, editarClientes: true, verLeads: true, editarLeads: true, verTodosLeads: true,
         verProdutos: true, editarProdutos: true,
         verRepresentadas: true, verFinanceiro: true, criarPedidos: true, editarPedidos: true,
-        excluirPedidos: true, gerenciarUsuarios: true
+        excluirPedidos: true, gerenciarUsuarios: true,
+        verTabelaPrecos: true, verRelatorioStatusClientes: true, verBloqueioVenda: true,
+        criarPedidosEmLote: true, verSubcomissoes: true, gerenciarPortalCliente: true
       };
     } else if (preset === 'vendedor_padrao') {
       perms = {
@@ -263,7 +292,9 @@ export default function AdminTab({
         verClientes: true, editarClientes: true, verLeads: true, editarLeads: true, verTodosLeads: false,
         verProdutos: true, editarProdutos: false,
         verRepresentadas: true, verFinanceiro: false, criarPedidos: true, editarPedidos: true,
-        excluirPedidos: false, gerenciarUsuarios: false
+        excluirPedidos: false, gerenciarUsuarios: false,
+        verTabelaPrecos: false, verRelatorioStatusClientes: false, verBloqueioVenda: false,
+        criarPedidosEmLote: false, verSubcomissoes: false, gerenciarPortalCliente: false
       };
     } else if (preset === 'vendedor_avancado') {
       perms = {
@@ -271,7 +302,9 @@ export default function AdminTab({
         verClientes: true, editarClientes: true, verLeads: true, editarLeads: true, verTodosLeads: true,
         verProdutos: true, editarProdutos: true,
         verRepresentadas: true, verFinanceiro: false, criarPedidos: true, editarPedidos: true,
-        excluirPedidos: false, gerenciarUsuarios: false
+        excluirPedidos: false, gerenciarUsuarios: false,
+        verTabelaPrecos: false, verRelatorioStatusClientes: false, verBloqueioVenda: false,
+        criarPedidosEmLote: false, verSubcomissoes: false, gerenciarPortalCliente: false
       };
     } else if (preset === 'representante_completo') {
       perms = {
@@ -279,7 +312,9 @@ export default function AdminTab({
         verClientes: true, editarClientes: true, verLeads: true, editarLeads: true, verTodosLeads: true,
         verProdutos: true, editarProdutos: true,
         verRepresentadas: true, verFinanceiro: true, criarPedidos: true, editarPedidos: true,
-        excluirPedidos: true, gerenciarUsuarios: false
+        excluirPedidos: true, gerenciarUsuarios: false,
+        verTabelaPrecos: false, verRelatorioStatusClientes: false, verBloqueioVenda: false,
+        criarPedidosEmLote: false, verSubcomissoes: false, gerenciarPortalCliente: false
       };
     } else {
       perms = {
@@ -287,7 +322,9 @@ export default function AdminTab({
         verClientes: false, editarClientes: false, verLeads: false, editarLeads: false, verTodosLeads: false,
         verProdutos: false, editarProdutos: false,
         verRepresentadas: false, verFinanceiro: false, criarPedidos: false, editarPedidos: false,
-        excluirPedidos: false, gerenciarUsuarios: false
+        excluirPedidos: false, gerenciarUsuarios: false,
+        verTabelaPrecos: false, verRelatorioStatusClientes: false, verBloqueioVenda: false,
+        criarPedidosEmLote: false, verSubcomissoes: false, gerenciarPortalCliente: false
       };
     }
     setUsuarioForm(prev => ({ ...prev, permissoes: perms }));
@@ -452,7 +489,63 @@ export default function AdminTab({
             </div>
           </button>
         )}
+        {isSystemAdmin && (
+          <button
+            onClick={() => setSubTab('modulos')}
+            className={`px-4 py-2.5 text-xs font-bold transition-all border-b-2 cursor-pointer ${
+              subTab === 'modulos' ? 'border-emerald-600 text-emerald-700' : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <div className="flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4" />
+              <span>Módulos</span>
+            </div>
+          </button>
+        )}
       </div>
+
+      {subTab === 'modulos' && isSystemAdmin && (
+        <section className="space-y-4">
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <h4 className="font-serif font-bold text-sm text-slate-800">Disponibilidade de módulos por empresa</h4>
+            <p className="mt-1 text-xs text-slate-500">A alteração vale para a empresa selecionada e passa a valer sem novo deploy. O acesso só é liberado depois da confirmação do servidor.</p>
+          </div>
+          {activeEmpresaId === 'all' ? (
+            <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">Selecione uma empresa específica no contexto acima para configurar os módulos.</div>
+          ) : (
+            <>
+              {moduleConfigLoading && <div role="status" className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">Confirmando a configuração dos módulos com o servidor…</div>}
+              {moduleConfigError && <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">{moduleConfigError}</div>}
+              {moduleActionError && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800">{moduleActionError}</div>}
+              {!moduleConfigServerConfirmed && !moduleConfigLoading && !moduleConfigError && <div role="status" className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">Os módulos continuam desativados até a leitura ser confirmada pelo servidor.</div>}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {MODULE_REGISTRY.map((module) => {
+                  const enabled = moduleFlags[module.key];
+                  return (
+                    <div key={module.key} className="flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4">
+                      <div>
+                        <h5 className="text-sm font-bold text-slate-800">{module.label}</h5>
+                        <p className="mt-1 text-[11px] text-slate-500">{enabled ? 'Disponível para este tenant' : 'Desativado por padrão'}</p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-label={`Ativar ${module.label}`}
+                        aria-checked={enabled}
+                        disabled={!moduleConfigServerConfirmed || savingModuleKey !== null}
+                        onClick={() => void handleModuleToggle(module.key, !enabled)}
+                        className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${enabled ? 'bg-emerald-600' : 'bg-slate-300'}`}
+                      >
+                        <span className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-transform ${enabled ? 'translate-x-6' : 'translate-x-1'}`} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </section>
+      )}
 
       {/* --- CONTENT 1: USUARIOS --- */}
       {subTab === 'usuarios' && (
@@ -1021,6 +1114,12 @@ export default function AdminTab({
                       { key: 'verRepresentadas', label: '🏭 Representadas / Fábricas', desc: 'Visualizar fornecedores e indústrias' },
                       { key: 'verFinanceiro', label: '📈 Módulo Financeiro & Metas', desc: 'Acessar fluxo financeiro e metas mensais' },
                       { key: 'gerenciarUsuarios', label: '🔑 Painel Admin & Usuários', desc: 'Cadastrar e alterar usuários no sistema' },
+                      { key: 'verTabelaPrecos', label: '🏷️ Módulo: Tabela de preços', desc: 'Só vale quando o módulo estiver habilitado para a empresa' },
+                      { key: 'verRelatorioStatusClientes', label: '📊 Módulo: Status de clientes', desc: 'Só vale quando o módulo estiver habilitado para a empresa' },
+                      { key: 'verBloqueioVenda', label: '🚫 Módulo: Bloqueio de venda', desc: 'Só vale quando o módulo estiver habilitado para a empresa' },
+                      { key: 'criarPedidosEmLote', label: '📦 Módulo: Pedidos em lote', desc: 'Só vale quando o módulo estiver habilitado para a empresa' },
+                      { key: 'verSubcomissoes', label: '💸 Módulo: Comissão da comissão', desc: 'Só vale quando o módulo estiver habilitado para a empresa' },
+                      { key: 'gerenciarPortalCliente', label: '🔗 Módulo: Portal do cliente', desc: 'Só vale quando o módulo estiver habilitado para a empresa' },
                     ];
 
                     return (

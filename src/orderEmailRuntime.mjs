@@ -1,6 +1,25 @@
 const LOOPBACK_HOST = '127.0.0.1';
 
+function isLabContext(environment) {
+  return environment.VITE_REPRESENTAPRO_ENVIRONMENT === 'lab'
+    || environment.VERCEL_PROJECT_NAME === 'representapro-lab';
+}
+
+function isConfiguredLabDeployment(environment) {
+  return environment.VERCEL === '1'
+    && environment.VERCEL_PROJECT_NAME === 'representapro-lab'
+    && environment.VITE_REPRESENTAPRO_ENVIRONMENT === 'lab'
+    && environment.VITE_FIREBASE_PROJECT_ID === 'representapro-lab'
+    && (!environment.FIREBASE_PROJECT_ID || environment.FIREBASE_PROJECT_ID === 'representapro-lab')
+    && Boolean(environment.VITE_FIREBASE_API_KEY)
+    && Boolean(environment.VITE_FIREBASE_AUTH_DOMAIN)
+    && Boolean(environment.VITE_FIREBASE_APP_ID);
+}
+
 export function resolveOrderEmailRuntimeMode(environment = process.env) {
+  // Even if Gmail credentials were accidentally added to the lab project, the
+  // lab is never an authorized external mail-sending environment.
+  if (isLabContext(environment)) return 'disabled';
   const isExplicitEmulator = environment.VITE_USE_FIREBASE_EMULATORS === 'true'
     && environment.VERCEL !== '1'
     && environment.VERCEL_ENV !== 'production'
@@ -22,6 +41,7 @@ export function resolveOrderEmailRuntimeMode(environment = process.env) {
 // a Vercel preview. This mode is intentionally separate from the mail runtime:
 // preview deployments must never enable Gmail or the SMTP simulator.
 export function resolveOrderEmailPdfRuntimeMode(environment = process.env) {
+  if (isLabContext(environment)) return isConfiguredLabDeployment(environment) ? 'lab' : 'disabled';
   const runtimeMode = resolveOrderEmailRuntimeMode(environment);
   if (runtimeMode !== 'disabled') return runtimeMode;
 

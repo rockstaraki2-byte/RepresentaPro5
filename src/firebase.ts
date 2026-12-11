@@ -20,7 +20,10 @@ import {
   where,
   addDoc,
   connectFirestoreEmulator,
+  onSnapshot,
+  serverTimestamp,
   waitForPendingWrites,
+  type Unsubscribe,
   type Query,
 } from 'firebase/firestore';
 import type { User as FirebaseUser } from 'firebase/auth';
@@ -43,6 +46,8 @@ import {
 import type { ProductClaimStore, ProductClaimTransaction, ProductCodeClaim } from './productCatalogLogic.mjs';
 import { app, auth, isSystemAdminAccount } from './firebase-app';
 import { syncAuthenticatedProfileId } from './userProfileSync.mjs';
+import { createDefaultModuleFlags, MODULE_KEYS, normalizeTenantModuleConfig } from './moduleRegistry.mjs';
+import type { ModuleFlags, ModuleKey, TenantModuleConfig } from './moduleRegistry.mjs';
 
 export { app, auth, SYSTEM_ADMIN_EMAIL, isSystemAdminAccount } from './firebase-app';
 
@@ -138,6 +143,58 @@ if (import.meta.env.DEV && import.meta.env.VITE_USE_FIREBASE_EMULATORS === 'true
 export interface TenantScope {
   tenantId: string;
   systemAdmin: boolean;
+}
+
+/** Module configuration is a small, non-sensitive control-plane document. */
+export function subscribeTenantModuleConfig(
+  tenantId: string,
+  onChange: (flags: ModuleFlags, isServerConfirmed: boolean) => void,
+  onError: (error: unknown) => void,
+): Unsubscribe {
+  if (!tenantId || tenantId === 'all') throw new Error('Selecione uma empresa específica para ler os módulos.');
+  return onSnapshot(
+    doc(db, 'tenantModuleConfig', tenantId),
+    { includeMetadataChanges: true },
+    (snapshot) => {
+      const data = snapshot.exists() ? snapshot.data() : undefined;
+      const normalized = normalizeTenantModuleConfig(data, tenantId);
+      // A cached enabled flag is stale-capable. Keep modules closed until the
+      // Firestore server confirms the current tenant setting.
+      const confirmed = !snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites;
+      onChange(confirmed ? normalized.enabledModules : createDefaultModuleFlags(), confirmed);
+    },
+    onError,
+  );
+}
+
+export async function setTenantModuleEnabled(tenantId: string, moduleKey: ModuleKey, enabled: boolean): Promise<void> {
+  if (!tenantId || tenantId === 'all') throw new Error('Selecione uma empresa específica antes de alterar módulos.');
+  if (!MODULE_KEYS.includes(moduleKey) || typeof enabled !== 'boolean') throw new Error('Configuração de módulo inválida.');
+  const actorUid = auth.currentUser?.uid;
+  if (!actorUid) throw new Error('É necessário estar conectado como administrador do sistema.');
+
+  const configRef = doc(db, 'tenantModuleConfig', tenantId);
+  const auditRef = doc(collection(db, 'tenantModuleConfigAudit', tenantId, 'events'));
+  await runTransaction(db, async (transaction) => {
+    const currentSnapshot = await transaction.get(configRef);
+    const current = normalizeTenantModuleConfig(currentSnapshot.exists() ? currentSnapshot.data() : undefined, tenantId);
+    if (current.enabledModules[moduleKey] === enabled) return;
+
+    const enabledModules = { ...current.enabledModules, [moduleKey]: enabled };
+    const nextConfig: TenantModuleConfig = { schemaVersion: 1, tenantId, enabledModules };
+    transaction.set(configRef, {
+      ...nextConfig,
+      updatedAt: serverTimestamp(),
+      updatedBy: actorUid,
+    });
+    transaction.set(auditRef, {
+      tenantId,
+      moduleKey,
+      enabled,
+      actorUid,
+      occurredAt: serverTimestamp(),
+    });
+  });
 }
 
 export enum OperationType {

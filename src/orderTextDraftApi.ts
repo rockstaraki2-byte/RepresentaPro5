@@ -7,7 +7,11 @@ export interface OrderTextDraftApiResult {
 }
 
 const orderDraftRequestTimes = new Map<string, number[]>();
-const firebaseProjectId = process.env.FIREBASE_PROJECT_ID || 'representapro-b84c3';
+const isLabRuntime = process.env.VITE_REPRESENTAPRO_ENVIRONMENT === 'lab'
+  || process.env.VERCEL_PROJECT_NAME === 'representapro-lab';
+const firebaseProjectId = isLabRuntime
+  ? process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || ''
+  : process.env.FIREBASE_PROJECT_ID || 'representapro-b84c3';
 let aiClient: GoogleGenAI | null = null;
 
 function getGeminiClient(): GoogleGenAI {
@@ -99,6 +103,9 @@ function isWithinOrderDraftRateLimit(uid: string): boolean {
 }
 
 export async function handleOrderTextDraftRequest(authorization: string, text: unknown): Promise<OrderTextDraftApiResult> {
+  if (isLabRuntime) {
+    return { status: 503, body: { error: 'A integração externa de interpretação de pedidos está desativada no laboratório.' } };
+  }
   try {
     if (!/^Bearer\s+\S+$/i.test(authorization)) {
       return { status: 401, body: { error: 'Entre novamente para gerar o rascunho.' } };

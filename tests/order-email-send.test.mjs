@@ -366,6 +366,23 @@ describe('runtime isolation and fail-closed SMTP policy', () => {
     assert.equal(resolveOrderEmailPdfRuntimeMode({ ...preview, VITE_USE_FIREBASE_EMULATORS: 'true' }), 'disabled');
     assert.equal(resolveOrderEmailPdfRuntimeMode({ ...preview, FIRESTORE_EMULATOR_HOST: '127.0.0.1:8080' }), 'disabled');
 
+    const lab = {
+      VERCEL: '1', VERCEL_ENV: 'production', NODE_ENV: 'production',
+      VERCEL_PROJECT_NAME: 'representapro-lab',
+      VITE_REPRESENTAPRO_ENVIRONMENT: 'lab',
+      VITE_FIREBASE_PROJECT_ID: 'representapro-lab',
+      VITE_FIREBASE_API_KEY: 'fake-lab-key',
+      VITE_FIREBASE_AUTH_DOMAIN: 'representapro-lab.firebaseapp.com',
+      VITE_FIREBASE_APP_ID: '1:000000000000:web:lab',
+      EMAIL_GMAIL_USER_EMP_1: 'ignored@example.test',
+      EMAIL_GMAIL_PASS_EMP_1: 'ignored-secret',
+    };
+    assert.equal(resolveOrderEmailRuntimeMode(lab), 'disabled');
+    assert.equal(resolveOrderEmailPdfRuntimeMode(lab), 'lab');
+    assert.equal(resolveOrderEmailRuntimeMode({ ...lab, VERCEL_PROJECT_NAME: 'representa-pro5' }), 'disabled');
+    assert.equal(resolveOrderEmailPdfRuntimeMode({ ...lab, VITE_FIREBASE_PROJECT_ID: 'representapro-b84c3' }), 'disabled');
+    assert.equal(resolveOrderEmailPdfRuntimeMode({ ...lab, FIREBASE_PROJECT_ID: 'representapro-b84c3' }), 'disabled');
+
     const emulator = {
       NODE_ENV: 'test', VITE_USE_FIREBASE_EMULATORS: 'true', VERCEL: '',
       REPRESENTAPRO_SMTP_SIMULATOR: 'true', REPRESENTAPRO_SMTP_SIMULATOR_PORT: '2525',

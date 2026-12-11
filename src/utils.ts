@@ -22,6 +22,12 @@ export function getUserPermissions(user?: Usuario): Required<UserPermissions> {
       editarPedidos: true,
       excluirPedidos: true,
       gerenciarUsuarios: true,
+      verTabelaPrecos: true,
+      verRelatorioStatusClientes: true,
+      verBloqueioVenda: true,
+      criarPedidosEmLote: true,
+      verSubcomissoes: true,
+      gerenciarPortalCliente: true,
     };
   }
 
@@ -46,6 +52,12 @@ export function getUserPermissions(user?: Usuario): Required<UserPermissions> {
     editarPedidos: p.editarPedidos !== undefined ? p.editarPedidos : true,
     excluirPedidos: p.excluirPedidos !== undefined ? p.excluirPedidos : false,
     gerenciarUsuarios: p.gerenciarUsuarios !== undefined ? p.gerenciarUsuarios : false,
+    verTabelaPrecos: p.verTabelaPrecos === true,
+    verRelatorioStatusClientes: p.verRelatorioStatusClientes === true,
+    verBloqueioVenda: p.verBloqueioVenda === true,
+    criarPedidosEmLote: p.criarPedidosEmLote === true,
+    verSubcomissoes: p.verSubcomissoes === true,
+    gerenciarPortalCliente: p.gerenciarPortalCliente === true,
   };
 }
 

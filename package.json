@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
+    "prebuild": "node scripts/assert-deployment-environment.mjs",
     "build": "vite build && node scripts/generate-offline-service-worker.mjs && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
     "start": "node dist/server.cjs",
     "preview": "vite preview",
@@ -27,7 +28,8 @@
     "test:product-catalog": "node --test tests/product-catalog-logic.test.mjs",
     "test:order-email": "node --import tsx --test tests/order-email-send.test.mjs",
     "test:order-email-api": "node --import tsx --test tests/order-email-api-entrypoints.test.mjs",
-    "test:order-email-emulator": "npx --yes firebase-tools@14.27.0 emulators:exec --project demo-representapro-email --only auth,firestore \"node --import tsx --test tests/order-email-emulator.test.mjs\""
+    "test:order-email-emulator": "npx --yes firebase-tools@14.27.0 emulators:exec --project demo-representapro-email --only auth,firestore \"node --import tsx --test tests/order-email-emulator.test.mjs\"",
+    "test:module-foundation": "node --test src/moduleRegistry.test.mjs tests/deployment-environment.test.mjs tests/module-access.test.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
