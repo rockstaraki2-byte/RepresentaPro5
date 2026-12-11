@@ -1,10 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createModuleAccessResolver } from '../api/_lib/moduleAccess.mjs';
+import { createDefaultTenantModuleConfig } from '../src/moduleRegistry.mjs';
 
 const identity = { uid: 'user-a', email: 'user-a@example.test', email_verified: true };
 const profile = { id: 'user-a', email: identity.email, ativo: true, role: 'Vendedor', empresaRepresentacaoId: 'tenant-a', permissoes: { verTabelaPrecos: true } };
-const enabledConfig = { schemaVersion: 1, tenantId: 'tenant-a', enabledModules: { priceLists: true } };
+const enabledConfig = {
+  ...createDefaultTenantModuleConfig('tenant-a'),
+  enabledModules: { ...createDefaultTenantModuleConfig('tenant-a').enabledModules, cadastro: true },
+  enabledFeatures: { ...createDefaultTenantModuleConfig('tenant-a').enabledFeatures, priceLists: true },
+};
 const deps = {
   verifyIdToken: async (token) => token === 'valid' ? identity : Promise.reject(new Error('invalid')),
   getUserProfile: async () => profile,
@@ -32,4 +37,14 @@ test('API module guard denies when authorization data is unavailable and permits
   assert.equal((await tenantAdmin(request)).allowed, true);
   const disabledAdmin = resolve({ getUserProfile: async () => ({ ...profile, role: 'Administrador' }), getTenantConfig: async () => undefined });
   assert.equal((await disabledAdmin(request)).code, 'module_disabled');
+});
+
+test('API feature guard fails closed when the parent module is disabled', async () => {
+  const config = {
+    ...enabledConfig,
+    enabledModules: { ...enabledConfig.enabledModules, cadastro: false },
+  };
+  const result = await resolve({ getTenantConfig: async () => config })(request);
+  assert.equal(result.allowed, false);
+  assert.equal(result.code, 'module_disabled');
 });

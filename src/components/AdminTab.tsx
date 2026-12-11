@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { EmpresaRepresentacao, Usuario, UserRole, UserPermissions } from '../types';
-import { MODULE_REGISTRY } from '../moduleRegistry.mjs';
-import type { ModuleFlags, ModuleKey } from '../moduleRegistry.mjs';
+import { FEATURE_REGISTRY, getModuleToggleRestriction, MODULE_REGISTRY } from '../moduleRegistry.mjs';
+import type { FeatureFlags, ModuleFlags, CapabilityKey } from '../moduleRegistry.mjs';
 import { 
   Building2, 
   Users, 
@@ -40,10 +40,11 @@ interface AdminTabProps {
   onSelectEmpresa: (id: string) => void;
   isSystemAdmin: boolean;
   moduleFlags: ModuleFlags;
+  featureFlags: FeatureFlags;
   moduleConfigLoading: boolean;
   moduleConfigError: string | null;
   moduleConfigServerConfirmed: boolean;
-  onSetModuleEnabled: (tenantId: string, moduleKey: ModuleKey, enabled: boolean) => Promise<void>;
+  onSetModuleEnabled: (tenantId: string, moduleKey: CapabilityKey, enabled: boolean) => Promise<void>;
 }
 
 export default function AdminTab({
@@ -60,6 +61,7 @@ export default function AdminTab({
   onSelectEmpresa,
   isSystemAdmin,
   moduleFlags,
+  featureFlags,
   moduleConfigLoading,
   moduleConfigError,
   moduleConfigServerConfirmed,
@@ -87,7 +89,7 @@ export default function AdminTab({
   });
 
   const [subTab, setSubTab] = useState<'empresas' | 'usuarios' | 'modulos'>('usuarios');
-  const [savingModuleKey, setSavingModuleKey] = useState<ModuleKey | null>(null);
+  const [savingModuleKey, setSavingModuleKey] = useState<CapabilityKey | null>(null);
   const [moduleActionError, setModuleActionError] = useState<string | null>(null);
   
   // Modals editing state
@@ -116,7 +118,7 @@ export default function AdminTab({
 
   const [validationError, setValidationError] = useState<string | null>(null);
 
-  const handleModuleToggle = async (moduleKey: ModuleKey, enabled: boolean) => {
+  const handleModuleToggle = async (moduleKey: CapabilityKey, enabled: boolean) => {
     if (!isSystemAdmin || activeEmpresaId === 'all') return;
     setSavingModuleKey(moduleKey);
     setModuleActionError(null);
@@ -507,8 +509,8 @@ export default function AdminTab({
       {subTab === 'modulos' && isSystemAdmin && (
         <section className="space-y-4">
           <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <h4 className="font-serif font-bold text-sm text-slate-800">Disponibilidade de módulos por empresa</h4>
-            <p className="mt-1 text-xs text-slate-500">A alteração vale para a empresa selecionada e passa a valer sem novo deploy. O acesso só é liberado depois da confirmação do servidor.</p>
+            <h4 className="font-serif font-bold text-sm text-slate-800">Módulos comerciais por empresa</h4>
+            <p className="mt-1 text-xs text-slate-500">Somente o administrador da plataforma pode ativar módulos e recursos. A alteração vale para a empresa selecionada sem novo deploy e só libera acesso após confirmação do servidor.</p>
           </div>
           {activeEmpresaId === 'all' ? (
             <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">Selecione uma empresa específica no contexto acima para configurar os módulos.</div>
@@ -521,19 +523,47 @@ export default function AdminTab({
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                 {MODULE_REGISTRY.map((module) => {
                   const enabled = moduleFlags[module.key];
+                  const toggleRestriction = getModuleToggleRestriction(module.key, moduleFlags, featureFlags);
+                  const hasDependents = toggleRestriction === 'has-dependents';
+                  const requiresCadastro = toggleRestriction === 'requires-cadastro';
                   return (
                     <div key={module.key} className="flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4">
                       <div>
                         <h5 className="text-sm font-bold text-slate-800">{module.label}</h5>
-                        <p className="mt-1 text-[11px] text-slate-500">{enabled ? 'Disponível para este tenant' : 'Desativado por padrão'}</p>
+                        <p className="mt-1 text-[11px] text-slate-500">{module.key === 'cadastro' ? 'Base necessária para os demais módulos comerciais' : enabled ? 'Disponível para este tenant' : 'Desativado por padrão'}{hasDependents ? ' · desative os dependentes primeiro' : requiresCadastro ? ' · ative Cadastro primeiro' : ''}</p>
                       </div>
                       <button
                         type="button"
                         role="switch"
                         aria-label={`Ativar ${module.label}`}
                         aria-checked={enabled}
-                        disabled={!moduleConfigServerConfirmed || savingModuleKey !== null}
+                        disabled={!moduleConfigServerConfirmed || savingModuleKey !== null || toggleRestriction !== null}
                         onClick={() => void handleModuleToggle(module.key, !enabled)}
+                        className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${enabled ? 'bg-emerald-600' : 'bg-slate-300'}`}
+                      >
+                        <span className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-transform ${enabled ? 'translate-x-6' : 'translate-x-1'}`} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+              <h5 className="pt-3 text-xs font-black uppercase tracking-wider text-slate-500">Recursos opcionais</h5>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {FEATURE_REGISTRY.map((feature) => {
+                  const enabled = featureFlags[feature.key];
+                  return (
+                    <div key={feature.key} className="flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4">
+                      <div>
+                        <h5 className="text-sm font-bold text-slate-800">{feature.label}</h5>
+                        <p className="mt-1 text-[11px] text-slate-500">Requer: {feature.parentModules.join(' + ')}</p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-label={`Ativar ${feature.label}`}
+                        aria-checked={enabled}
+                        disabled={!moduleConfigServerConfirmed || savingModuleKey !== null}
+                        onClick={() => void handleModuleToggle(feature.key, !enabled)}
                         className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${enabled ? 'bg-emerald-600' : 'bg-slate-300'}`}
                       >
                         <span className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-transform ${enabled ? 'translate-x-6' : 'translate-x-1'}`} />

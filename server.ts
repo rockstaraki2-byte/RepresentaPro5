@@ -5,6 +5,7 @@ import path from 'path';
 import fs from 'fs';
 import dotenv from 'dotenv';
 import { handleOrderTextDraftRequest } from './src/orderTextDraftApi';
+import { assertCnpjLookupAllowed, isRepresentaProLabEnvironment } from './src/labEnvironment.mjs';
 import { handleOrderEmailSendRequest } from './api/email/send';
 import { handleOrderEmailPdfRequest } from './api/email/pdf';
 
@@ -53,7 +54,7 @@ async function startServer() {
 
   // Main Gemini endpoint for writing assistance and content generation
   app.post('/api/gemini/generate', async (req, res) => {
-    if (process.env.VITE_REPRESENTAPRO_ENVIRONMENT === 'lab' || process.env.VERCEL_PROJECT_NAME === 'representapro-lab') {
+    if (isRepresentaProLabEnvironment(process.env)) {
       return res.status(503).json({ error: 'A integração externa de IA está desativada no laboratório.' });
     }
     try {
@@ -103,9 +104,8 @@ async function startServer() {
 
   // Proxy CNPJ queries directly to BrasilAPI (Receita Federal)
   app.get('/api/cnpj/:cnpj', async (req, res) => {
-    if (process.env.VITE_REPRESENTAPRO_ENVIRONMENT === 'lab' || process.env.VERCEL_PROJECT_NAME === 'representapro-lab') {
-      return res.status(503).json({ error: 'A consulta externa de CNPJ está desativada no laboratório.' });
-    }
+    try { assertCnpjLookupAllowed(process.env); }
+    catch (error: any) { return res.status(503).json({ error: error.message }); }
     try {
       const cnpj = req.params.cnpj.replace(/\D/g, '');
       if (cnpj.length !== 14) {

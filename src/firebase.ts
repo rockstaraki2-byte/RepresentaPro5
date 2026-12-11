@@ -56,9 +56,9 @@ import {
 import type { ProductClaimStore, ProductClaimTransaction, ProductCodeClaim } from './productCatalogLogic.mjs';
 import { app, auth, isSystemAdminAccount } from './firebase-app';
 import { syncAuthenticatedProfileId } from './userProfileSync.mjs';
-import { createDefaultModuleFlags, MODULE_KEYS, normalizeTenantModuleConfig } from './moduleRegistry.mjs';
-import type { ModuleFlags, ModuleKey, TenantModuleConfig } from './moduleRegistry.mjs';
 import { currentYearMonth, monthlyGoalDocumentId, selectMonthlyGoal } from './monthlyGoal.mjs';
+import { createDefaultTenantModuleConfig, normalizeTenantModuleConfig, CONFIG_KEYS } from './moduleRegistry.mjs';
+import type { CapabilityKey, TenantModuleConfig } from './moduleRegistry.mjs';
 
 export { app, auth, SYSTEM_ADMIN_EMAIL, isSystemAdminAccount } from './firebase-app';
 
@@ -159,7 +159,7 @@ export interface TenantScope {
 /** Module configuration is a small, non-sensitive control-plane document. */
 export function subscribeTenantModuleConfig(
   tenantId: string,
-  onChange: (flags: ModuleFlags, isServerConfirmed: boolean) => void,
+  onChange: (config: TenantModuleConfig, isServerConfirmed: boolean) => void,
   onError: (error: unknown) => void,
 ): Unsubscribe {
   if (!tenantId || tenantId === 'all') throw new Error('Selecione uma empresa específica para ler os módulos.');
@@ -172,15 +172,15 @@ export function subscribeTenantModuleConfig(
       // A cached enabled flag is stale-capable. Keep modules closed until the
       // Firestore server confirms the current tenant setting.
       const confirmed = !snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites;
-      onChange(confirmed ? normalized.enabledModules : createDefaultModuleFlags(), confirmed);
+      onChange(confirmed ? normalized : createDefaultTenantModuleConfig(tenantId), confirmed);
     },
     onError,
   );
 }
 
-export async function setTenantModuleEnabled(tenantId: string, moduleKey: ModuleKey, enabled: boolean): Promise<void> {
+export async function setTenantModuleEnabled(tenantId: string, moduleKey: CapabilityKey, enabled: boolean): Promise<void> {
   if (!tenantId || tenantId === 'all') throw new Error('Selecione uma empresa específica antes de alterar módulos.');
-  if (!MODULE_KEYS.includes(moduleKey) || typeof enabled !== 'boolean') throw new Error('Configuração de módulo inválida.');
+  if (!CONFIG_KEYS.includes(moduleKey) || typeof enabled !== 'boolean') throw new Error('Configuração de módulo inválida.');
   const actorUid = auth.currentUser?.uid;
   if (!actorUid) throw new Error('É necessário estar conectado como administrador do sistema.');
 
@@ -189,21 +189,60 @@ export async function setTenantModuleEnabled(tenantId: string, moduleKey: Module
   await runTransaction(db, async (transaction) => {
     const currentSnapshot = await transaction.get(configRef);
     const current = normalizeTenantModuleConfig(currentSnapshot.exists() ? currentSnapshot.data() : undefined, tenantId);
-    if (current.enabledModules[moduleKey] === enabled) return;
+    const isCoreModule = Object.hasOwn(current.enabledModules, moduleKey);
+    const currentValue = isCoreModule
+      ? current.enabledModules[moduleKey as keyof typeof current.enabledModules]
+      : current.enabledFeatures[moduleKey as keyof typeof current.enabledFeatures];
+    if (currentValue === enabled) return;
 
-    const enabledModules = { ...current.enabledModules, [moduleKey]: enabled };
-    const nextConfig: TenantModuleConfig = { schemaVersion: 1, tenantId, enabledModules };
+    const enabledModules = isCoreModule
+      ? { ...current.enabledModules, [moduleKey]: enabled }
+      : { ...current.enabledModules };
+    const enabledFeatures = isCoreModule
+      ? { ...current.enabledFeatures }
+      : { ...current.enabledFeatures, [moduleKey]: enabled };
+    if (isCoreModule && moduleKey !== 'cadastro' && enabled && !enabledModules.cadastro) {
+      throw new Error('Ative Cadastro antes dos demais módulos comerciais.');
+    }
+    if (moduleKey === 'cadastro' && !enabled
+      && (Object.entries(enabledModules).some(([key, value]) => key !== 'cadastro' && value)
+        || Object.values(enabledFeatures).some(Boolean))) {
+      throw new Error('Desative os outros módulos e recursos antes de desativar Cadastro.');
+    }
+    const featureParents: Record<string, string[]> = {
+      priceLists: ['cadastro'], clientStatusReport: ['relatorios'],
+      creditHold: ['financeiro', 'pedidos'], bulkOrders: ['pedidos'],
+      subcommission: ['financeiro'], customerOrderLink: ['pedidos'],
+    };
+    const missingParents = !isCoreModule && enabled
+      ? (featureParents[moduleKey] || []).filter((key) => !enabledModules[key as keyof typeof enabledModules])
+      : [];
+    if (missingParents.length) throw new Error(`Ative primeiro: ${missingParents.join(', ')}.`);
+    if (isCoreModule && !enabled
+      && Object.entries(enabledFeatures).some(([key, value]) => value && (featureParents[key] || []).includes(moduleKey))) {
+      throw new Error('Desative os recursos dependentes antes de desativar este módulo.');
+    }
+
+    const nextConfig: TenantModuleConfig = {
+      schemaVersion: 2,
+      tenantId,
+      enabledModules,
+      enabledFeatures,
+    };
+    const auditEventId = auditRef.id;
     transaction.set(configRef, {
       ...nextConfig,
       updatedAt: serverTimestamp(),
       updatedBy: actorUid,
+      lastAuditEventId: auditEventId,
     });
     transaction.set(auditRef, {
       tenantId,
-      moduleKey,
-      enabled,
       actorUid,
       occurredAt: serverTimestamp(),
+      enabledModules,
+      enabledFeatures,
+      configEventId: auditEventId,
     });
   });
 }

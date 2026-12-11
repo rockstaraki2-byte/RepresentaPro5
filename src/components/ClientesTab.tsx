@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Cliente, Pedido, Representada } from '../types';
-import { formatarCNPJ, formatarCPF, formatarDocumento, formatarMoeda, formatarTelefone, consultarCNPJ, getUserPermissions } from '../utils';
+import { formatarCNPJ, formatarCPF, formatarDocumento, formatarMoeda, formatarTelefone, getUserPermissions } from '../utils';
+import { consultarCNPJ } from '../cnpjLookup';
 import { 
   Plus, 
   Edit3, 

@@ -26,7 +26,7 @@ import {
 import { convertLeadToCliente } from '../src/leadConversionLogic.mjs';
 import { currentYearMonth, MAX_MONTHLY_GOAL_AMOUNT } from '../src/monthlyGoal.mjs';
 
-const projectId = 'demo-representapro-security';
+const projectId = 'demo-representapro-modules';
 let environment;
 
 const profile = (id, email, company, role = 'Vendedor', permissions = {}) => ({
@@ -37,6 +37,28 @@ const profile = (id, email, company, role = 'Vendedor', permissions = {}) => ({
   ativo: true,
   empresaRepresentacaoId: company,
   permissoes: permissions,
+});
+
+const legacyTenantModuleConfig = (tenantId, enabledModules = {}) => ({
+  schemaVersion: 1,
+  tenantId,
+  enabledModules: {
+    priceLists: false, clientStatusReport: false, creditHold: false,
+    bulkOrders: false, subcommission: false, customerOrderLink: false,
+    ...enabledModules,
+  },
+  updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+  updatedBy: 'legacy-fixture',
+});
+
+const currentTenantModuleConfig = (tenantId, { modules = {}, features = {}, eventId = 'event-1' } = {}) => ({
+  schemaVersion: 2,
+  tenantId,
+  enabledModules: { cadastro: true, pedidos: false, financeiro: false, relatorios: false, faturamento: false, crm: false, ...modules },
+  enabledFeatures: { priceLists: false, clientStatusReport: false, creditHold: false, bulkOrders: false, subcommission: false, customerOrderLink: false, ...features },
+  updatedAt: serverTimestamp(),
+  updatedBy: 'system-admin-uid',
+  lastAuditEventId: eventId,
 });
 
 const client = (id, company) => ({
@@ -219,6 +241,8 @@ beforeEach(async () => {
   await environment.clearFirestore();
   await environment.withSecurityRulesDisabled(async (context) => {
     const db = context.firestore();
+    await setDoc(doc(db, 'tenantModuleConfig', 'tenant-a'), legacyTenantModuleConfig('tenant-a', { priceLists: true }));
+    await setDoc(doc(db, 'tenantModuleConfig', 'tenant-b'), legacyTenantModuleConfig('tenant-b'));
     await setDoc(doc(db, 'usuarios', 'admin-a'), profile('admin-a', 'admin-a@example.com', 'tenant-a', 'Administrador'));
     await setDoc(doc(db, 'usuarios', 'seller-a-uid'), profile('seller-a-uid', 'seller-a@example.com', 'tenant-a', 'Vendedor', { verTodasVendas: false }));
     await setDoc(doc(db, 'usuarios', 'seller-order-editor-uid'), profile('seller-order-editor-uid', 'seller-order-editor@example.com', 'tenant-a', 'Vendedor', { editarPedidos: true, verTodasVendas: true }));
@@ -234,8 +258,10 @@ beforeEach(async () => {
     await setDoc(doc(db, 'usuarios', 'finance-tenant-b-uid'), profile('finance-tenant-b-uid', 'finance-tenant-b@example.com', 'tenant-b', 'Vendedor', { verFinanceiro: true }));
     await setDoc(doc(db, 'usuarios', 'no-leads-uid'), profile('no-leads-uid', 'no-leads@example.com', 'tenant-a', 'Vendedor', { verLeads: false, editarLeads: false }));
     await setDoc(doc(db, 'usuarios', 'module-reader-uid'), profile('module-reader-uid', 'module-reader@example.com', 'tenant-a', 'Vendedor', { verTabelaPrecos: true }));
+    await setDoc(doc(db, 'usuarios', 'legacy-module-reader-uid'), profile('legacy-module-reader-uid', 'legacy-module-reader@example.com', 'tenant-a', 'Vendedor', { verTabelaPrecos: true }));
     await setDoc(doc(db, 'usuarios', 'module-no-permission-uid'), profile('module-no-permission-uid', 'module-no-permission@example.com', 'tenant-a', 'Vendedor'));
     await setDoc(doc(db, 'clientes', 'client-a'), client('client-a', 'tenant-a'));
+    await setDoc(doc(db, 'priceLists', 'legacy-price-list'), { id: 'legacy-price-list', empresaRepresentacaoId: 'tenant-a' });
     await setDoc(doc(db, 'clientes', 'client-b'), client('client-b', 'tenant-b'));
     await setDoc(doc(db, 'representadas', 'rep-a'), { id: 'rep-a', empresaRepresentacaoId: 'tenant-a' });
     await setDoc(doc(db, 'representadas', 'rep-a2'), { id: 'rep-a2', empresaRepresentacaoId: 'tenant-a' });
@@ -296,10 +322,7 @@ test('tenant module configuration is readable by the tenant, not listable or wri
   await assertFails(getDoc(doc(otherTenantDb, 'tenantModuleConfig', 'tenant-a')));
   await assertFails(getDocs(collection(tenantDb, 'tenantModuleConfig')));
   await assertFails(setDoc(doc(tenantDb, 'tenantModuleConfig', 'tenant-a'), {
-    schemaVersion: 1, tenantId: 'tenant-a', enabledModules: {
-      priceLists: true, clientStatusReport: false, creditHold: false,
-      bulkOrders: false, subcommission: false, customerOrderLink: false,
-    }, updatedAt: serverTimestamp(), updatedBy: 'module-reader-uid',
+    ...currentTenantModuleConfig('tenant-a'), updatedBy: 'module-reader-uid',
   }));
 });
 
@@ -307,41 +330,45 @@ test('system administrator can atomically update a strict module config and appe
   const systemDb = environment.authenticatedContext('system-admin-uid', {
     email: 'rockstaraki2@gmail.com', email_verified: true,
   }).firestore();
+  const config = currentTenantModuleConfig('tenant-a', { features: { priceLists: true } });
+  const audit = {
+    tenantId: 'tenant-a', actorUid: 'system-admin-uid', occurredAt: serverTimestamp(),
+    enabledModules: config.enabledModules, enabledFeatures: config.enabledFeatures, configEventId: 'event-1',
+  };
   const batch = writeBatch(systemDb);
-  batch.set(doc(systemDb, 'tenantModuleConfig', 'tenant-a'), {
-    schemaVersion: 1, tenantId: 'tenant-a', enabledModules: {
-      priceLists: true, clientStatusReport: false, creditHold: false,
-      bulkOrders: false, subcommission: false, customerOrderLink: false,
-    }, updatedAt: serverTimestamp(), updatedBy: 'system-admin-uid',
-  });
-  batch.set(doc(systemDb, 'tenantModuleConfigAudit', 'tenant-a', 'events', 'event-1'), {
-    tenantId: 'tenant-a', moduleKey: 'priceLists', enabled: true,
-    actorUid: 'system-admin-uid', occurredAt: serverTimestamp(),
-  });
+  batch.set(doc(systemDb, 'tenantModuleConfig', 'tenant-a'), config);
+  batch.set(doc(systemDb, 'tenantModuleConfigAudit', 'tenant-a', 'events', 'event-1'), audit);
   await assertSucceeds(batch.commit());
 
   const readDb = environment.authenticatedContext('module-reader-uid', {
     email: 'module-reader@example.com', email_verified: true,
   }).firestore();
-  assert.equal((await assertSucceeds(getDoc(doc(readDb, 'tenantModuleConfig', 'tenant-a')))).data().enabledModules.priceLists, true);
+  assert.equal((await assertSucceeds(getDoc(doc(readDb, 'tenantModuleConfig', 'tenant-a')))).data().enabledFeatures.priceLists, true);
+  await assertFails(updateDoc(doc(systemDb, 'tenantModuleConfig', 'tenant-a'), { 'enabledModules.crm': true }));
+  const unauditedBatch = writeBatch(systemDb);
+  unauditedBatch.set(doc(systemDb, 'tenantModuleConfig', 'tenant-a'), {
+    ...config, enabledModules: { ...config.enabledModules, crm: true }, updatedAt: serverTimestamp(), lastAuditEventId: 'missing-event',
+  });
+  await assertFails(unauditedBatch.commit());
+  const orphanAudit = writeBatch(systemDb);
+  orphanAudit.set(doc(systemDb, 'tenantModuleConfigAudit', 'tenant-a', 'events', 'orphan-event'), {
+    ...audit, configEventId: 'orphan-event', occurredAt: serverTimestamp(),
+  });
+  await assertFails(orphanAudit.commit());
   await assertFails(updateDoc(doc(systemDb, 'tenantModuleConfig', 'tenant-a'), { tenantId: 'tenant-b' }));
-  await assertFails(updateDoc(doc(systemDb, 'tenantModuleConfigAudit', 'tenant-a', 'events', 'event-1'), { enabled: false }));
+  await assertFails(updateDoc(doc(systemDb, 'tenantModuleConfigAudit', 'tenant-a', 'events', 'event-1'), { actorUid: 'tampered' }));
   await assertFails(deleteDoc(doc(systemDb, 'tenantModuleConfigAudit', 'tenant-a', 'events', 'event-1')));
 });
 
 test('Firestore module access requires both an enabled tenant flag and a user permission', async () => {
   await environment.withSecurityRulesDisabled(async (context) => {
     const db = context.firestore();
-    const allDisabled = {
-      schemaVersion: 1, tenantId: 'tenant-a', enabledModules: {
-        priceLists: false, clientStatusReport: false, creditHold: false,
-        bulkOrders: false, subcommission: false, customerOrderLink: false,
-      }, updatedAt: new Date(), updatedBy: 'fixture',
-    };
+    const allDisabled = currentTenantModuleConfig('tenant-a', { modules: { cadastro: false } });
     await setDoc(doc(db, 'tenantModuleConfig', 'tenant-a'), allDisabled);
     await setDoc(doc(db, 'priceLists', 'price-list-a'), { id: 'price-list-a', empresaRepresentacaoId: 'tenant-a' });
     await setDoc(doc(db, 'tenantModuleConfig', 'tenant-b'), {
-      ...allDisabled, tenantId: 'tenant-b', enabledModules: { ...allDisabled.enabledModules, priceLists: true },
+      ...allDisabled, tenantId: 'tenant-b', enabledModules: { ...allDisabled.enabledModules, cadastro: true },
+      enabledFeatures: { ...allDisabled.enabledFeatures, priceLists: true },
     });
   });
 
@@ -360,7 +387,9 @@ test('Firestore module access requires both an enabled tenant flag and a user pe
   await assertFails(getDoc(doc(crossTenantDb, 'priceLists', 'price-list-a')));
 
   await environment.withSecurityRulesDisabled(async (context) => {
-    await updateDoc(doc(context.firestore(), 'tenantModuleConfig', 'tenant-a'), { 'enabledModules.priceLists': true });
+    await updateDoc(doc(context.firestore(), 'tenantModuleConfig', 'tenant-a'), {
+      'enabledModules.cadastro': true, 'enabledFeatures.priceLists': true,
+    });
   });
   await assertSucceeds(getDoc(doc(readerDb, 'priceLists', 'price-list-a')));
   await assertFails(getDoc(doc(noPermissionDb, 'priceLists', 'price-list-a')));
@@ -371,14 +400,78 @@ test('Firestore module access requires both an enabled tenant flag and a user pe
   await assertFails(setDoc(doc(readerDb, 'priceLists', 'client-write'), { id: 'client-write', empresaRepresentacaoId: 'tenant-a' }));
 });
 
-test('module configuration rejects unknown keys, wrong types, and mismatched tenant paths', async () => {
+test('disabled core modules block tenant reads and writes at the Firestore boundary', async () => {
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await setDoc(doc(db, 'tenantModuleConfig', 'tenant-a'), currentTenantModuleConfig('tenant-a', {
+      modules: { cadastro: false, pedidos: false, financeiro: false, relatorios: false, crm: false },
+    }));
+    await setDoc(doc(db, 'codigoComercialCounters', 'tenant-a', 'tipos', 'clientes'), {
+      empresaRepresentacaoId: 'tenant-a', tipoCadastro: 'clientes', ultimoNumero: 1,
+      codigoComercial: '000001', registroId: 'deleted-client',
+    });
+    await setDoc(doc(db, 'codigoComercialClaims', 'tenant-a', 'tipos', 'clientes', 'codigos', '000001'), {
+      empresaRepresentacaoId: 'tenant-a', tipoCadastro: 'clientes', codigoComercial: '000001', registroId: 'deleted-client',
+    });
+    await setDoc(doc(db, 'codigoComercialRequests', 'tenant-a', 'tipos', 'clientes', 'requests', 'deleted-client'), {
+      empresaRepresentacaoId: 'tenant-a', tipoCadastro: 'clientes', codigoComercial: '000001',
+      registroId: 'deleted-client', payloadFingerprint: 'a'.repeat(64),
+    });
+  });
+  const db = environment.authenticatedContext('admin-a', {
+    email: 'admin-a@example.com', email_verified: true,
+  }).firestore();
+  await assertFails(getDoc(doc(db, 'clientes', 'client-a')));
+  await assertFails(setDoc(doc(db, 'clientes', 'new-client-disabled'), client('new-client-disabled', 'tenant-a')));
+  await assertFails(setDoc(doc(db, 'clientes', 'deleted-client'), {
+    ...client('deleted-client', 'tenant-a'), codigoComercial: '000001',
+  }));
+  await assertFails(getDoc(doc(db, 'codigoComercialCounters', 'tenant-a', 'tipos', 'clientes')));
+  await assertFails(getDoc(doc(db, 'codigoComercialClaims', 'tenant-a', 'tipos', 'clientes', 'codigos', '000001')));
+  await assertFails(getDoc(doc(db, 'pedidos', 'order-seller-a')));
+  await assertFails(updateDoc(doc(db, 'pedidos', 'order-seller-a'), { status: 'Pendente' }));
+});
+
+test('legacy schema v1 remains readable during safe migration with prior feature flags preserved', async () => {
+  const db = environment.authenticatedContext('legacy-module-reader-uid', {
+    email: 'legacy-module-reader@example.com', email_verified: true,
+  }).firestore();
+  await assertSucceeds(getDoc(doc(db, 'clientes', 'client-a')));
+  await assertSucceeds(getDoc(doc(db, 'priceLists', 'legacy-price-list')));
+});
+
+test('malformed legacy module config fails closed for tenant reads', async () => {
+  const db = environment.authenticatedContext('admin-a', {
+    email: 'admin-a@example.com', email_verified: true,
+  }).firestore();
+  const validLegacy = legacyTenantModuleConfig('tenant-a');
+  const malformedConfigs = [
+    { ...validLegacy, tenantId: 'tenant-b' },
+    { ...validLegacy, enabledModules: 'not-a-map' },
+    { ...validLegacy, enabledModules: { priceLists: true } },
+    { ...validLegacy, enabledModules: { ...validLegacy.enabledModules, bulkOrders: 'true' } },
+    { ...validLegacy, enabledModules: { ...validLegacy.enabledModules, unknownFeature: true } },
+  ];
+
+  for (const [index, malformed] of malformedConfigs.entries()) {
+    await environment.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'tenantModuleConfig', 'tenant-a'), malformed);
+    });
+    await assertFails(getDoc(doc(db, 'clientes', 'client-a')), `malformed legacy config ${index} must fail closed`);
+  }
+});
+
+test('module configuration rejects malformed keys, types, tenant mismatch, and missing audit pair', async () => {
   const systemDb = environment.authenticatedContext('system-admin-uid', {
     email: 'rockstaraki2@gmail.com', email_verified: true,
   }).firestore();
+  const base = currentTenantModuleConfig('tenant-a');
   const invalidConfigs = [
-    { schemaVersion: 1, tenantId: 'tenant-a', enabledModules: { priceLists: true, surprise: true }, updatedAt: serverTimestamp(), updatedBy: 'system-admin-uid' },
-    { schemaVersion: 1, tenantId: 'tenant-a', enabledModules: { priceLists: 'true', clientStatusReport: false, creditHold: false, bulkOrders: false, subcommission: false, customerOrderLink: false }, updatedAt: serverTimestamp(), updatedBy: 'system-admin-uid' },
-    { schemaVersion: 1, tenantId: 'tenant-b', enabledModules: { priceLists: false, clientStatusReport: false, creditHold: false, bulkOrders: false, subcommission: false, customerOrderLink: false }, updatedAt: serverTimestamp(), updatedBy: 'system-admin-uid' },
+    { ...base, enabledModules: { ...base.enabledModules, surprise: true } },
+    { ...base, enabledFeatures: { ...base.enabledFeatures, bulkOrders: 'true' } },
+    { ...base, tenantId: 'tenant-b' },
+    { ...base, enabledModules: { ...base.enabledModules, pedidos: true, cadastro: false } },
+    { ...base, enabledFeatures: { ...base.enabledFeatures, bulkOrders: true } },
   ];
   for (const [index, invalid] of invalidConfigs.entries()) {
     await assertFails(setDoc(doc(systemDb, 'tenantModuleConfig', `invalid-${index}`), invalid));

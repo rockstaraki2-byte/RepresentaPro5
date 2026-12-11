@@ -737,7 +737,7 @@ describe('Firebase REST adapters', () => {
     const calls = [];
     const adapters = createFirebaseRestAdapters({
       apiKey: 'local-test-key',
-      projectId: 'demo-representapro-email',
+      projectId: 'demo-representapro-modules',
       fetchImpl: async (url, options) => {
         calls.push({ url, options });
         return { ok: true, status: 200, json: async () => ({ users: [{ localId: FAKE_UID, email: FAKE_EMAIL, emailVerified: true }] }) };
@@ -756,7 +756,7 @@ describe('Firebase REST adapters', () => {
   it('returns no account for an invalid Firebase token', async () => {
     const adapters = createFirebaseRestAdapters({
       apiKey: 'local-test-key',
-      projectId: 'demo-representapro-email',
+      projectId: 'demo-representapro-modules',
       fetchImpl: async () => ({ ok: false, status: 400, json: async () => ({}) }),
     });
     assert.equal(await adapters.verifyIdToken('invalid-fake-token'), null);
