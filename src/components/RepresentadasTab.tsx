@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Representada, Pedido } from '../types';
-import { formatarCNPJ, formatarMoeda, formatarTelefone, consultarCNPJ } from '../utils';
+import { formatarCNPJ, formatarMoeda, formatarTelefone, consultarCNPJ, getUserPermissions } from '../utils';
 import { 
   Plus, 
   Edit3, 
@@ -20,12 +20,15 @@ import {
   X,
   Eye,
   ExternalLink,
-  Paperclip
+  Paperclip,
+  Download
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import CatalogViewerModal from './CatalogViewerModal';
 import { savePdfToIndexedDB, getPdfFromIndexedDB } from '../lib/pdfStorage';
 import { matchesSearch } from '../productCatalogLogic.mjs';
+import { buildRepresentadaPdfRows, scopeRecordsForSelectedCompany } from '../catalogExportLogic.mjs';
+import { COMMERCIAL_CREATE_OFFLINE_MESSAGE, COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE, createCommercialRecordId, formatCepInput, hasValidCep } from '../commercialCodeLogic.mjs';
 
 interface RepresentadasTabProps {
   representadas: Representada[];
@@ -34,6 +37,7 @@ interface RepresentadasTabProps {
   onEdit: (rep: Representada) => void | Promise<void>;
   onDelete: (id: string) => void;
   currentUser?: any;
+  activeEmpresaId?: string;
 }
 
 export default function RepresentadasTab({
@@ -43,18 +47,22 @@ export default function RepresentadasTab({
   onEdit,
   onDelete,
   currentUser,
+  activeEmpresaId,
 }: RepresentadasTabProps) {
+  const userPermissions = getUserPermissions(currentUser);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isFormExpanded, setIsFormExpanded] = useState(false);
   const [isSearchingCnpj, setIsSearchingCnpj] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCatalogViewer, setActiveCatalogViewer] = useState<{ url: string; title: string; filename?: string } | null>(null);
   const [isSavingRepresentada, setIsSavingRepresentada] = useState(false);
+  const pendingCreateId = useRef<string | null>(null);
   
   const [form, setForm] = useState<Partial<Representada>>({
     nomeFantasia: '',
     razaoSocial: '',
     cnpj: '',
+    cep: '',
     comissaoPadrao: 5,
     telefone: '',
     email: '',
@@ -72,6 +80,7 @@ export default function RepresentadasTab({
       nomeFantasia: '',
       razaoSocial: '',
       cnpj: '',
+      cep: '',
       comissaoPadrao: 5,
       telefone: '',
       email: '',
@@ -83,11 +92,38 @@ export default function RepresentadasTab({
     });
     setEditingId(null);
     setValidationError(null);
+    pendingCreateId.current = null;
   };
 
   const representadasFiltradas = representadas.filter((rep) =>
     matchesSearch(searchQuery, [rep.nomeFantasia, rep.razaoSocial], [rep.cnpj])
   );
+  const representadasExportaveis = scopeRecordsForSelectedCompany(representadasFiltradas, activeEmpresaId);
+
+  const handleExportPdf = async () => {
+    if (!representadasExportaveis.length) return;
+    try {
+      const { saveCatalogPdf } = await import('../lib/catalogPdf');
+      saveCatalogPdf('Cadastro de Representadas', 'Representadas.pdf', [
+        { label: 'Código', weight: 0.12 },
+        { label: 'CNPJ / CPF', weight: 0.26 },
+        { label: 'Descrição', weight: 0.47 },
+        { label: 'CEP', weight: 0.15 },
+      ], buildRepresentadaPdfRows(representadasExportaveis));
+    } catch {
+      alert('Não foi possível gerar o PDF das representadas. Tente novamente.');
+    }
+  };
+
+  const handleExportXlsx = async () => {
+    if (!representadasExportaveis.length) return;
+    try {
+      const { saveCatalogXlsx } = await import('../lib/catalogXlsx.mjs');
+      saveCatalogXlsx('Representadas', 'Representadas.xlsx', ['Código', 'CNPJ / CPF', 'Descrição', 'CEP'], buildRepresentadaPdfRows(representadasExportaveis));
+    } catch {
+      alert('Não foi possível gerar a planilha das representadas. Tente novamente.');
+    }
+  };
 
   const handleCatalogFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -164,9 +200,15 @@ export default function RepresentadasTab({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSavingRepresentada) return;
+    if (!editingId && typeof navigator !== 'undefined' && !navigator.onLine) {
+      setValidationError(COMMERCIAL_CREATE_OFFLINE_MESSAGE);
+      return;
+    }
 
-    if (!form.nomeFantasia?.trim() || !form.razaoSocial?.trim() || !form.cnpj?.trim()) {
-      setValidationError('Por favor, preencha os campos obrigatórios (Nome Fantasia, Razão Social e CNPJ).');
+    const nomeFantasia = form.nomeFantasia?.trim() || '';
+    const razaoSocial = form.razaoSocial?.trim() || '';
+    if ((!nomeFantasia && !razaoSocial) || !form.cnpj?.trim()) {
+      setValidationError('Por favor, informe o nome fantasia ou a razão social e o CNPJ.');
       return;
     }
 
@@ -176,17 +218,27 @@ export default function RepresentadasTab({
       return;
     }
 
+    const cep = form.cep?.trim() || '';
+    if (cep && !hasValidCep(cep)) {
+      setValidationError('O CEP deve conter oito dígitos.');
+      return;
+    }
+
     const comissao = parseFloat(String(form.comissaoPadrao));
     if (isNaN(comissao) || comissao < 0 || comissao > 100) {
       setValidationError('A comissão padrão deve ser um número entre 0 e 100.');
       return;
     }
 
+    const recordId = editingId || pendingCreateId.current || createCommercialRecordId('representadas');
+    if (!editingId) pendingCreateId.current = recordId;
     const finalForm: Representada = {
-      id: editingId || `rep-${Date.now()}`,
-      nomeFantasia: form.nomeFantasia.trim(),
-      razaoSocial: form.razaoSocial.trim(),
+      id: recordId,
+      codigoComercial: form.codigoComercial,
+      nomeFantasia: nomeFantasia || razaoSocial,
+      razaoSocial: razaoSocial || nomeFantasia,
       cnpj: formatarCNPJ(cleanedCnpj),
+      cep: cep ? formatCepInput(cep) : '',
       comissaoPadrao: comissao,
       telefone: form.telefone?.trim() || '',
       email: form.email?.trim() || '',
@@ -214,7 +266,16 @@ export default function RepresentadasTab({
       setIsFormExpanded(false); // Collapsed on success
     } catch (error) {
       console.error('Não foi possível salvar a representada.', error);
-      setValidationError('Não foi possível salvar a representada. Seus dados foram mantidos; verifique sua conexão e permissão e tente novamente.');
+      const message = error instanceof Error ? error.message : '';
+      setValidationError(message.includes(COMMERCIAL_CREATE_OFFLINE_MESSAGE)
+        ? COMMERCIAL_CREATE_OFFLINE_MESSAGE
+        : message.includes(COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE)
+          ? COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE
+        : message.startsWith('Selecione uma empresa específica') || message.includes('empresa autorizada')
+          ? message
+        : message.includes('solicitação diferente')
+          ? 'Já existe uma tentativa deste cadastro com outros dados. Seus dados foram mantidos; reconecte-se e confira a lista antes de iniciar outro cadastro.'
+          : 'Não foi possível salvar a representada. Seus dados foram mantidos; verifique sua conexão e permissão e tente novamente.');
     } finally {
       setIsSavingRepresentada(false);
     }
@@ -312,6 +373,16 @@ export default function RepresentadasTab({
                 )}
 
                 <form onSubmit={handleSubmit} id="rep-form-elem" className="space-y-4">
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
+                    <span className="block text-[10px] font-mono uppercase text-slate-500">Código comercial</span>
+                    {form.codigoComercial ? (
+                      <span className="font-mono font-bold text-slate-800">{form.codigoComercial}</span>
+                    ) : (
+                      <span className="text-[11px] text-slate-600">
+                        {editingId ? 'Cadastro legado sem código; ele não será preenchido automaticamente.' : 'Gerado automaticamente ao salvar neste cadastro.'}
+                      </span>
+                    )}
+                  </div>
                   <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                     
                     {/* CNPJ com Consulta */}
@@ -346,7 +417,7 @@ export default function RepresentadasTab({
 
                     {/* Nome Fantasia */}
                     <div className="space-y-1">
-                      <label className="block text-xs font-mono uppercase text-slate-500">Nome Fantasia <span className="text-red-500">*</span></label>
+                      <label className="block text-xs font-mono uppercase text-slate-500">Nome Fantasia (opcional se houver razão social)</label>
                       <input 
                         type="text"
                         placeholder="Ex: Alfa Metais"
@@ -358,13 +429,26 @@ export default function RepresentadasTab({
 
                     {/* Razão Social */}
                     <div className="space-y-1">
-                      <label className="block text-xs font-mono uppercase text-slate-500">Razão Social <span className="text-red-500">*</span></label>
+                      <label className="block text-xs font-mono uppercase text-slate-500">Razão Social (ou nome fantasia)</label>
                       <input 
                         type="text"
                         placeholder="Ex: Alfa S/A Indústria Metalúrgica"
                         value={form.razaoSocial || ''}
                         onChange={(e) => setForm({ ...form, razaoSocial: e.target.value })}
                         className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 text-xs focus:outline-none focus:border-emerald-600 focus:bg-white text-slate-805"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-xs font-mono uppercase text-slate-500">CEP</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={9}
+                        placeholder="00000-000"
+                        value={form.cep || ''}
+                        onChange={(event) => setForm({ ...form, cep: formatCepInput(event.target.value) })}
+                        className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 text-xs focus:outline-none focus:border-emerald-600 focus:bg-white text-slate-800 font-mono"
                       />
                     </div>
 
@@ -584,6 +668,7 @@ export default function RepresentadasTab({
 
       {/* Busca e lista de Representadas */}
       <div className="space-y-3">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="relative w-full max-w-2xl">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
           <input
@@ -605,6 +690,33 @@ export default function RepresentadasTab({
               <X className="w-4 h-4" />
             </button>
           )}
+        </div>
+        {userPermissions.verRepresentadas && (
+          <>
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            disabled={representadasExportaveis.length === 0}
+            title={activeEmpresaId === 'all' ? 'Selecione uma empresa para exportar sem misturar cadastros.' : undefined}
+            aria-label={`Exportar ${representadasExportaveis.length} representadas filtradas em PDF`}
+            className="inline-flex min-h-11 items-center justify-center gap-2 self-start rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50 sm:self-auto"
+          >
+            <Download className="h-4 w-4" />
+            Exportar PDF
+          </button>
+          <button
+            type="button"
+            onClick={handleExportXlsx}
+            disabled={representadasExportaveis.length === 0}
+            title={activeEmpresaId === 'all' ? 'Selecione uma empresa para exportar sem misturar cadastros.' : undefined}
+            aria-label={`Exportar ${representadasExportaveis.length} representadas filtradas em Excel`}
+            className="inline-flex min-h-11 items-center justify-center gap-2 self-start rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-bold text-sky-800 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50 sm:self-auto"
+          >
+            <Download className="h-4 w-4" />
+            Exportar XLSX
+          </button>
+          </>
+        )}
         </div>
 
         <h4 className="font-serif font-bold text-base text-slate-700">
@@ -646,8 +758,10 @@ export default function RepresentadasTab({
                         </div>
                         <div>
                           <span className="text-[9px] uppercase font-mono tracking-widest text-slate-400 block">{rep.segmento}</span>
-                          <h5 className="font-serif font-bold text-sm text-slate-800 leading-tight">{rep.nomeFantasia}</h5>
+                          <h5 className="font-serif font-bold text-sm text-slate-800 leading-tight">{rep.nomeFantasia || rep.razaoSocial}</h5>
+                          {rep.codigoComercial && <span className="text-[10px] font-mono text-emerald-700">Código: {rep.codigoComercial}</span>}
                           <p className="text-[10px] text-slate-400 mt-0.5 font-mono">{rep.cnpj}</p>
+                          {rep.cep && <p className="text-[10px] text-slate-500 font-mono">CEP: {rep.cep}</p>}
                         </div>
                       </div>
                       <span className="bg-emerald-50 text-emerald-800 text-[10px] font-mono font-bold px-2 py-0.5 rounded border border-emerald-100 shrink-0">

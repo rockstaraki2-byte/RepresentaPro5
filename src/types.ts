@@ -1,8 +1,12 @@
 export interface Representada {
   id: string;
+  /** Sequential business code assigned only on new tenant-scoped records. */
+  codigoComercial?: string;
   nomeFantasia: string;
   razaoSocial: string;
   cnpj: string;
+  /** Dedicated postal code; legacy records remain blank until explicitly edited. */
+  cep?: string;
   comissaoPadrao: number; // Porcentagem, ex: 5% -> 5
   telefone: string;
   email: string;
@@ -21,10 +25,14 @@ export interface Representada {
 
 export interface Cliente {
   id: string;
+  /** Sequential business code assigned only on new tenant-scoped records. */
+  codigoComercial?: string;
   tipoPessoa?: 'PJ' | 'PF'; // Pessoa Jurídica (CNPJ) ou Pessoa Física (CPF)
   nomeFantasia: string;
   razaoSocial: string;
   cnpj: string; // CNPJ ou CPF do cliente
+  /** Dedicated postal code; legacy records remain blank until explicitly edited. */
+  cep?: string;
   endereco: string;
   cidade: string;
   uf: string;
