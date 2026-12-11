@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Produto, Representada, VariantPackageDimensions } from '../types';
 import { formatarMoeda, getUserPermissions } from '../utils';
 import { parseBrazilianDecimal } from '../orderCubageLogic.mjs';
+import ListExportButtons from './ListExportButtons';
+import { mapProductListExportRows, productListExportColumns } from '../lib/catalogListExport';
 import { 
   Plus, 
   Edit3, 
@@ -742,7 +744,14 @@ export default function ProdutosTab({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h4 className="font-serif font-bold text-base text-slate-700">Catálogo de Produtos ({produtosFiltrados.length})</h4>
           
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {userPermissions.verProdutos && <ListExportButtons
+              tab="produtos"
+              title="Produtos"
+              sheetName="Produtos"
+              columns={productListExportColumns}
+              rows={mapProductListExportRows(produtosFiltrados, representadas)}
+            />}
             {/* Toggle de Filtros */}
             <button
               onClick={() => setIsFiltersExpanded(!isFiltersExpanded)}

@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { matchesSearch } from '../productCatalogLogic.mjs';
+import ListExportButtons from './ListExportButtons';
+import { clientListExportColumns, mapClientListExportRows } from '../lib/catalogListExport';
 import { buildClientPdfRows, scopeRecordsForSelectedCompany } from '../catalogExportLogic.mjs';
 import { COMMERCIAL_CREATE_OFFLINE_MESSAGE, COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE, createCommercialRecordId, formatCepInput, hasValidCep } from '../commercialCodeLogic.mjs';
 
@@ -613,6 +615,13 @@ export default function ClientesTab({
             </button>
             </>
           )}
+          {userPermissions.verClientes && <ListExportButtons
+            tab="clientes"
+            title="Clientes"
+            sheetName="Clientes"
+            columns={clientListExportColumns}
+            rows={mapClientListExportRows(clientesFiltrados)}
+          />}
           <div className="relative w-full sm:max-w-xl sm:flex-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
             <input
@@ -634,7 +643,7 @@ export default function ClientesTab({
                 <X className="w-4 h-4" />
               </button>
             )}
-          </div>
+            </div>
           </div>
         </div>
         {clientesFiltrados.length === 0 ? (

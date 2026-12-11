@@ -755,6 +755,33 @@ test('validates cubage mode and volume consistently at the Firestore boundary', 
   assert.equal(saved.data().volumeTotalM3, 4.2);
 });
 
+test('validates and preserves the server creation timestamp on orders', async () => {
+  const db = environment.authenticatedContext('admin-a', {
+    email: 'admin-a@example.com', email_verified: true,
+  }).firestore();
+
+  await assertSucceeds(setDoc(doc(db, 'pedidos', 'order-with-server-created-at'), {
+    ...order('order-with-server-created-at', 'tenant-a', 'admin-a'),
+    criadoEm: serverTimestamp(),
+  }));
+  await assertSucceeds(setDoc(doc(db, 'pedidos', 'order-legacy-no-created-at'),
+    order('order-legacy-no-created-at', 'tenant-a', 'admin-a')));
+  await assertFails(setDoc(doc(db, 'pedidos', 'order-forged-created-at'), {
+    ...order('order-forged-created-at', 'tenant-a', 'admin-a'),
+    criadoEm: new Date('2020-01-01T00:00:00.000Z'),
+  }));
+
+  await assertSucceeds(updateDoc(doc(db, 'pedidos', 'order-with-server-created-at'), {
+    valorTotal: 125,
+  }));
+  await assertFails(updateDoc(doc(db, 'pedidos', 'order-with-server-created-at'), {
+    criadoEm: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(doc(db, 'pedidos', 'order-legacy-no-created-at'), {
+    criadoEm: serverTimestamp(),
+  }));
+});
+
 test('lets a representative save an item edit to their own order without changing commission controls', async () => {
   const db = environment.authenticatedContext('rep-a-uid', {
     email: 'rep-a@example.com',

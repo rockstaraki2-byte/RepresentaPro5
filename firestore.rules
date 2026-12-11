@@ -340,6 +340,7 @@ service cloud.firestore {
     function validOrder(data, id) {
       return validTenantRecord(data, id)
         && validOrderCubage(data)
+        && (!data.keys().hasAny(['criadoEm']) || data.criadoEm is timestamp)
         && data.keys().hasAll([
           'numeroPedido', 'clienteId', 'representadaId', 'dataPedido', 'itens',
           'valorTotal', 'comissaoPercentual', 'valorComissao', 'status', 'createdByUserId'
@@ -359,6 +360,17 @@ service cloud.firestore {
           || data.statusComissao in ['Pendente', 'Liberada', 'Paga', 'Excluida'])
         && (!data.keys().hasAny(['foiEnviado']) || data.foiEnviado is bool)
         && (!data.keys().hasAny(['enviadoVia']) || data.enviadoVia in ['E-mail', 'WhatsApp']);
+    }
+
+    function validOrderCreationTimestamp(data) {
+      // Older clients and legacy imports may omit criadoEm. New clients write
+      // serverTimestamp(), which Firestore Rules resolves to request.time.
+      return !data.keys().hasAny(['criadoEm'])
+        || (data.criadoEm is timestamp && data.criadoEm == request.time);
+    }
+
+    function orderCreationTimestampUnchanged() {
+      return request.resource.data.get('criadoEm', null) == resource.data.get('criadoEm', null);
     }
 
     function validEmailSendControl(data, uid) {
@@ -1054,10 +1066,12 @@ service cloud.firestore {
     match /pedidos/{id} {
       allow get, list: if canReadOrder(resource.data);
       allow create: if validOrder(request.resource.data, id)
+        && validOrderCreationTimestamp(request.resource.data)
         && permissionEnabled('criarPedidos', true)
         && canAccessTenant(request.resource.data.empresaRepresentacaoId)
         && request.resource.data.createdByUserId == request.auth.uid;
       allow update: if validOrder(request.resource.data, id)
+        && orderCreationTimestampUnchanged()
         && request.resource.data.empresaRepresentacaoId == resource.data.empresaRepresentacaoId
         && request.resource.data.createdByUserId == resource.data.createdByUserId
         && canAccessTenant(resource.data.empresaRepresentacaoId)
