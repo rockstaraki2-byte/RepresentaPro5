@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Cliente, Pedido, Representada } from '../types';
 import { formatarCNPJ, formatarCPF, formatarDocumento, formatarMoeda, formatarTelefone, consultarCNPJ, getUserPermissions } from '../utils';
 import { 
@@ -17,19 +17,23 @@ import {
   X,
   TrendingUp,
   SlidersHorizontal,
-  AlertTriangle
+  AlertTriangle,
+  Download
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { matchesSearch } from '../productCatalogLogic.mjs';
+import { buildClientPdfRows, scopeRecordsForSelectedCompany } from '../catalogExportLogic.mjs';
+import { COMMERCIAL_CREATE_OFFLINE_MESSAGE, COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE, createCommercialRecordId, formatCepInput, hasValidCep } from '../commercialCodeLogic.mjs';
 
 interface ClientesTabProps {
   clientes: Cliente[];
   pedidos: Pedido[];
   representadas: Representada[];
-  onAdd: (cli: Cliente) => void;
-  onEdit: (cli: Cliente) => void;
+  onAdd: (cli: Cliente) => void | Promise<void>;
+  onEdit: (cli: Cliente) => void | Promise<void>;
   onDelete: (id: string) => void;
   currentUser?: any;
+  activeEmpresaId?: string;
 }
 
 export default function ClientesTab({
@@ -40,6 +44,7 @@ export default function ClientesTab({
   onEdit,
   onDelete,
   currentUser,
+  activeEmpresaId,
 }: ClientesTabProps) {
   const userPermissions = getUserPermissions(currentUser);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -47,12 +52,15 @@ export default function ClientesTab({
   const [isFormExpanded, setIsFormExpanded] = useState(false);
   const [isSearchingCnpj, setIsSearchingCnpj] = useState(false);
   const [selectedClientHistory, setSelectedClientHistory] = useState<Cliente | null>(null);
+  const [isSavingCliente, setIsSavingCliente] = useState(false);
+  const pendingCreateId = useRef<string | null>(null);
 
   const [form, setForm] = useState<Partial<Cliente>>({
     tipoPessoa: 'PJ',
     nomeFantasia: '',
     razaoSocial: '',
     cnpj: '',
+    cep: '',
     endereco: '',
     cidade: '',
     uf: '',
@@ -70,6 +78,7 @@ export default function ClientesTab({
       nomeFantasia: '',
       razaoSocial: '',
       cnpj: '',
+      cep: '',
       endereco: '',
       cidade: '',
       uf: '',
@@ -80,6 +89,7 @@ export default function ClientesTab({
     });
     setEditingId(null);
     setValidationError(null);
+    pendingCreateId.current = null;
   };
 
   const handleEditClick = (cli: Cliente) => {
@@ -127,16 +137,23 @@ export default function ClientesTab({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingCliente) return;
+    if (!editingId && typeof navigator !== 'undefined' && !navigator.onLine) {
+      setValidationError(COMMERCIAL_CREATE_OFFLINE_MESSAGE);
+      return;
+    }
 
     const isPF = form.tipoPessoa === 'PF';
+    const nomeFantasia = form.nomeFantasia?.trim() || '';
+    const razaoSocial = form.razaoSocial?.trim() || '';
 
-    if (!form.nomeFantasia?.trim() || !form.razaoSocial?.trim() || !form.cnpj?.trim()) {
+    if ((!nomeFantasia && !razaoSocial) || !razaoSocial || !form.cnpj?.trim()) {
       setValidationError(
         isPF
-          ? 'Por favor, preencha os campos obrigatórios (Nome / Apelido, Nome Completo e CPF).'
-          : 'Por favor, preencha os campos obrigatórios (Nome Fantasia, Razão Social e CNPJ).'
+          ? 'Por favor, informe o nome completo, o CPF e, se desejar, o nome comercial.'
+          : 'Por favor, informe a razão social ou o nome fantasia e o CNPJ.'
       );
       return;
     }
@@ -159,12 +176,22 @@ export default function ClientesTab({
       return;
     }
 
+    const cep = form.cep?.trim() || '';
+    if (cep && !hasValidCep(cep)) {
+      setValidationError('O CEP deve conter oito dígitos.');
+      return;
+    }
+
+    const recordId = editingId || pendingCreateId.current || createCommercialRecordId('clientes');
+    if (!editingId) pendingCreateId.current = recordId;
     const finalForm: Cliente = {
-      id: editingId || `cli-${Date.now()}`,
+      id: recordId,
+      codigoComercial: form.codigoComercial,
       tipoPessoa: isPF ? 'PF' : 'PJ',
-      nomeFantasia: form.nomeFantasia.trim(),
-      razaoSocial: form.razaoSocial.trim(),
+      nomeFantasia: nomeFantasia || razaoSocial,
+      razaoSocial,
       cnpj: isPF ? formatarCPF(cleanedDoc) : formatarCNPJ(cleanedDoc),
+      cep: cep ? formatCepInput(cep) : '',
       endereco: form.endereco?.trim() || '',
       cidade: form.cidade?.trim() || '',
       uf: (form.uf?.trim() || '').toUpperCase(),
@@ -174,14 +201,27 @@ export default function ClientesTab({
       tipoFaturamento: form.tipoFaturamento || 'Nota Fiscal',
     };
 
-    if (editingId) {
-      onEdit(finalForm);
-    } else {
-      onAdd(finalForm);
+    setIsSavingCliente(true);
+    setValidationError(null);
+    try {
+      if (editingId) await onEdit(finalForm);
+      else await onAdd(finalForm);
+      resetForm();
+      setIsFormExpanded(false);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      setValidationError(message.includes(COMMERCIAL_CREATE_OFFLINE_MESSAGE)
+        ? COMMERCIAL_CREATE_OFFLINE_MESSAGE
+        : message.includes(COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE)
+          ? COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE
+        : message.startsWith('Selecione uma empresa específica') || message.includes('empresa autorizada')
+          ? message
+        : message.includes('solicitação diferente')
+          ? 'Já existe uma tentativa deste cadastro com outros dados. Seus dados foram mantidos; reconecte-se e confira a lista antes de iniciar outro cadastro.'
+          : 'Não foi possível salvar o cliente. Seus dados foram mantidos; verifique a conexão e a permissão e tente novamente.');
+    } finally {
+      setIsSavingCliente(false);
     }
-
-    resetForm();
-    setIsFormExpanded(false); // Collapsed on success
   };
 
   const handleDeleteClick = (id: string, name: string) => {
@@ -204,6 +244,32 @@ export default function ClientesTab({
       [cliente.cnpj],
     )
   );
+  const clientesExportaveis = scopeRecordsForSelectedCompany(clientesFiltrados, activeEmpresaId);
+
+  const handleExportPdf = async () => {
+    if (!clientesExportaveis.length) return;
+    try {
+      const { saveCatalogPdf } = await import('../lib/catalogPdf');
+      saveCatalogPdf('Cadastro de Clientes', 'Clientes.pdf', [
+        { label: 'Código', weight: 0.12 },
+        { label: 'CNPJ / CPF', weight: 0.26 },
+        { label: 'Descrição', weight: 0.47 },
+        { label: 'CEP', weight: 0.15 },
+      ], buildClientPdfRows(clientesExportaveis));
+    } catch {
+      alert('Não foi possível gerar o PDF dos clientes. Tente novamente.');
+    }
+  };
+
+  const handleExportXlsx = async () => {
+    if (!clientesExportaveis.length) return;
+    try {
+      const { saveCatalogXlsx } = await import('../lib/catalogXlsx.mjs');
+      saveCatalogXlsx('Clientes', 'Clientes.xlsx', ['Código', 'CNPJ / CPF', 'Descrição', 'CEP'], buildClientPdfRows(clientesExportaveis));
+    } catch {
+      alert('Não foi possível gerar a planilha dos clientes. Tente novamente.');
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -266,6 +332,17 @@ export default function ClientesTab({
                 )}
 
                 <form onSubmit={handleSubmit} id="cli-form-elem" className="space-y-4">
+
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
+                    <span className="block text-[10px] font-mono uppercase text-slate-500">Código comercial</span>
+                    {form.codigoComercial ? (
+                      <span className="font-mono font-bold text-slate-800">{form.codigoComercial}</span>
+                    ) : (
+                      <span className="text-[11px] text-slate-600">
+                        {editingId ? 'Cadastro legado sem código; ele não será preenchido automaticamente.' : 'Gerado automaticamente ao salvar neste cadastro.'}
+                      </span>
+                    )}
+                  </div>
                   
                   {/* Tipo de Pessoa Toggle */}
                   <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -333,7 +410,7 @@ export default function ClientesTab({
                     {/* Nome Fantasia / Apelido */}
                     <div className="space-y-1">
                       <label className="block text-xs font-mono uppercase text-slate-500">
-                        {form.tipoPessoa === 'PF' ? 'Nome / Apelido Comercial' : 'Nome Fantasia / Comercial'} <span className="text-red-500">*</span>
+                        {form.tipoPessoa === 'PF' ? 'Nome / Apelido Comercial (opcional)' : 'Nome Fantasia / Comercial (opcional)'}
                       </label>
                       <input 
                         type="text"
@@ -438,6 +515,19 @@ export default function ClientesTab({
                       </div>
                     </div>
 
+                    <div className="space-y-1">
+                      <label className="block text-xs font-mono uppercase text-slate-500">CEP</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={9}
+                        placeholder="00000-000"
+                        value={form.cep || ''}
+                        onChange={(event) => setForm({ ...form, cep: formatCepInput(event.target.value) })}
+                        className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 text-xs focus:outline-none focus:border-emerald-600 focus:bg-white text-slate-800 font-mono"
+                      />
+                    </div>
+
                     {/* Opção de Faturamento (Nota Fiscal x Notinha) */}
                     <div className="space-y-1 md:col-span-1">
                       <label className="block text-xs font-mono uppercase text-slate-500 font-bold text-slate-700">
@@ -475,13 +565,14 @@ export default function ClientesTab({
                 </button>
                 <button 
                   type="button"
+                  disabled={isSavingCliente}
                   onClick={() => {
                     const formElem = document.getElementById('cli-form-elem') as HTMLFormElement;
                     if (formElem) formElem.requestSubmit();
                   }}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2 rounded-lg text-xs font-bold transition-all shadow-sm cursor-pointer"
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2 rounded-lg text-xs font-bold transition-all shadow-sm cursor-pointer disabled:opacity-60 disabled:cursor-wait"
                 >
-                  {editingId ? 'Salvar Alterações' : 'Adicionar Cliente'}
+                  {isSavingCliente ? 'Salvando…' : editingId ? 'Salvar Alterações' : 'Adicionar Cliente'}
                 </button>
               </div>
             </motion.div>
@@ -495,6 +586,33 @@ export default function ClientesTab({
           <h4 className="font-serif font-bold text-base text-slate-700">
             Sua Carteira de Clientes ({clientesFiltrados.length})
           </h4>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
+          {userPermissions.verClientes && (
+            <>
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              disabled={clientesExportaveis.length === 0}
+              title={activeEmpresaId === 'all' ? 'Selecione uma empresa para exportar sem misturar cadastros.' : undefined}
+              aria-label={`Exportar ${clientesExportaveis.length} clientes filtrados em PDF`}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Download className="h-4 w-4" />
+              Exportar PDF
+            </button>
+            <button
+              type="button"
+              onClick={handleExportXlsx}
+              disabled={clientesExportaveis.length === 0}
+              title={activeEmpresaId === 'all' ? 'Selecione uma empresa para exportar sem misturar cadastros.' : undefined}
+              aria-label={`Exportar ${clientesExportaveis.length} clientes filtrados em Excel`}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-bold text-sky-800 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Download className="h-4 w-4" />
+              Exportar XLSX
+            </button>
+            </>
+          )}
           <div className="relative w-full sm:max-w-xl sm:flex-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
             <input
@@ -516,6 +634,7 @@ export default function ClientesTab({
                 <X className="w-4 h-4" />
               </button>
             )}
+          </div>
           </div>
         </div>
         {clientesFiltrados.length === 0 ? (
@@ -591,7 +710,8 @@ export default function ClientesTab({
                           </div>
                         </div>
                       </div>
-                      <h5 className="font-serif font-bold text-base text-slate-800 leading-tight mt-1">{cli.nomeFantasia}</h5>
+                      <h5 className="font-serif font-bold text-base text-slate-800 leading-tight mt-1">{cli.nomeFantasia || cli.razaoSocial}</h5>
+                      {cli.codigoComercial && <p className="text-[10px] font-mono text-emerald-700">Código: {cli.codigoComercial}</p>}
                       <p className="text-[10px] text-slate-400 mt-0.5 font-mono">
                         {cli.tipoPessoa === 'PF' ? 'CPF: ' : 'CNPJ: '}{formatarDocumento(cli.cnpj, cli.tipoPessoa)}
                       </p>
@@ -616,6 +736,7 @@ export default function ClientesTab({
                       {cli.endereco && (
                         <p className="text-[11px] text-slate-500 italic mt-0.5">{cli.endereco}</p>
                       )}
+                      {cli.cep && <p className="text-[11px] text-slate-500 font-mono">CEP: {cli.cep}</p>}
 
                       {cli.contato && (
                         <div className="flex items-center gap-1.5 text-[11px] text-slate-600 mt-2">
