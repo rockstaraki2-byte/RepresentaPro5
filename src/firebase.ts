@@ -53,6 +53,7 @@ import {
 import type { ProductClaimStore, ProductClaimTransaction, ProductCodeClaim } from './productCatalogLogic.mjs';
 import { app, auth, isSystemAdminAccount } from './firebase-app';
 import { syncAuthenticatedProfileId } from './userProfileSync.mjs';
+import { currentYearMonth, monthlyGoalDocumentId, selectMonthlyGoal } from './monthlyGoal.mjs';
 
 export { app, auth, SYSTEM_ADMIN_EMAIL, isSystemAdminAccount } from './firebase-app';
 
@@ -725,23 +726,33 @@ export async function deleteUsuario(id: string): Promise<void> {
   }
 }
 
-export async function getMeta(scope: TenantScope, forceServer = false): Promise<MetaVendas> {
+export async function getMeta(scope: TenantScope, forceServer = false, ownerUserId?: string): Promise<MetaVendas> {
   if (!scope.systemAdmin) requireTenant(scope);
   try {
     const snapshot = await readQuery(scope.systemAdmin && scope.tenantId === 'all'
       ? collection(db, 'meta')
       : tenantQuery('meta', scope), forceServer);
-    if (!snapshot.empty) return snapshot.docs[0].data() as MetaVendas;
-    return { metaMensal: 0, anoMes: new Date().toISOString().slice(0, 7), empresaRepresentacaoId: scope.tenantId };
+    const records = snapshot.docs.map((item) => ({ ...item.data(), id: item.id } as MetaVendas));
+    if (ownerUserId && !(scope.systemAdmin && scope.tenantId === 'all')) {
+      return selectMonthlyGoal(records, {
+        tenantId: scope.tenantId,
+        ownerUserId,
+        defaultYearMonth: currentYearMonth(),
+      }) as MetaVendas;
+    }
+    if (records.length) return records[0];
+    return { metaMensal: 0, anoMes: currentYearMonth(), empresaRepresentacaoId: scope.tenantId };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, 'meta');
   }
 }
 
 export async function saveMeta(meta: MetaVendas): Promise<void> {
-  if (!meta.empresaRepresentacaoId) throw new Error('A meta precisa estar vinculada a uma empresa.');
+  if (!meta.empresaRepresentacaoId || !meta.ownerUserId) {
+    throw new Error('A meta precisa estar vinculada ao usuário e à empresa autorizados.');
+  }
   try {
-    const id = `meta-${meta.empresaRepresentacaoId}`;
+    const id = monthlyGoalDocumentId(meta.empresaRepresentacaoId, meta.ownerUserId, meta.anoMes);
     await setDoc(doc(db, 'meta', id), removeUndefinedFields({ ...meta, id }));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'meta');

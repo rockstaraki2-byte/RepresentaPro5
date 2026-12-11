@@ -124,9 +124,11 @@ export interface Pedido {
 }
 
 export interface MetaVendas {
+  id?: string;
   metaMensal: number;
   anoMes: string; // Formato YYYY-MM
   empresaRepresentacaoId?: string; // Multi-tenant link
+  ownerUserId?: string; // Owner of a user-specific monthly goal; absent on legacy company goals.
 }
 
 export interface PackageDimensions {

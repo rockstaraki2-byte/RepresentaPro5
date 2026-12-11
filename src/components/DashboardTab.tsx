@@ -1,6 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useReducer, useState } from 'react';
 import { Cliente, Representada, Pedido, MetaVendas } from '../types';
 import { formatarMoeda } from '../utils';
+import {
+  calculateMonthlyGoalProgress,
+  createMonthlyGoalEditorState,
+  currentYearMonth,
+  monthlyGoalEditorReducer,
+  saveMonthlyGoalDraft,
+} from '../monthlyGoal.mjs';
 import { 
   TrendingUp, 
   DollarSign, 
@@ -39,11 +46,13 @@ interface DashboardTabProps {
   clientes: Cliente[];
   representadas: Representada[];
   meta: MetaVendas;
-  setMeta: (meta: MetaVendas) => void;
+  setMeta: (meta: MetaVendas) => Promise<void>;
+  canEditMeta: boolean;
+  metaOwnerUserId: string;
+  metaTenantId: string;
   onNavigateToTab: (tab: 'dashboard' | 'representadas' | 'clientes' | 'pedidos' | 'produtos' | 'admin') => void;
   onEditPedido: (pedido: Pedido) => void;
   empresaRepresentacao?: any;
-  currentUser?: any;
 }
 
 export default function DashboardTab({
@@ -52,14 +61,23 @@ export default function DashboardTab({
   representadas,
   meta,
   setMeta,
+  canEditMeta,
+  metaOwnerUserId,
+  metaTenantId,
   onNavigateToTab,
   onEditPedido,
   empresaRepresentacao,
-  currentUser,
 }: DashboardTabProps) {
-  const [editingMeta, setEditingMeta] = useState(false);
-  const [tempMetaValor, setTempMetaValor] = useState(meta.metaMensal.toString());
+  const [metaEditor, dispatchMetaEditor] = useReducer(
+    monthlyGoalEditorReducer,
+    meta,
+    createMonthlyGoalEditorState,
+  );
   const [activeModal, setActiveModal] = useState<'vendas' | 'comissoes_totais' | 'comissoes_recebidas' | 'clientes' | null>(null);
+
+  useEffect(() => {
+    dispatchMetaEditor({ type: 'sync', meta });
+  }, [meta]);
 
   // Filtros do Dashboard
   const [showFilters, setShowFilters] = useState(false);
@@ -100,7 +118,7 @@ export default function DashboardTab({
   const totalClientesAtivos = clientesAtivosIds.size;
 
   // --- Cálculos de Resumo do Topo (Solicitados pelo Usuário) ---
-  const currentMonthStr = meta?.anoMes || `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+  const currentMonthStr = currentYearMonth();
   const mesesNomesCompletos = [
     'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
     'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
@@ -111,24 +129,35 @@ export default function DashboardTab({
   // Pedidos do mês atual (exclui cancelados)
   const pedidosMesAtual = pedidos.filter(p => p.status !== 'Cancelado' && p.dataPedido.startsWith(currentMonthStr));
   const faturamentoMesAtual = pedidosMesAtual.reduce((acc, p) => acc + p.valorTotal, 0);
-  const percentualMetaMesAtual = Math.round((faturamentoMesAtual / (meta?.metaMensal || 1)) * 100) || 0;
+  const monthlyGoalProgress = calculateMonthlyGoalProgress(faturamentoMesAtual, meta?.metaMensal || 0);
+  const percentualMetaMesAtual = monthlyGoalProgress.percentage;
 
   // Ticket médio por pedido
   const ticketMedioMesAtual = faturamentoMesAtual / (pedidosMesAtual.length || 1);
   const ticketMedioGeral = faturamentoTotal / (pedidosValidos.length || 1);
 
   // Meta percent progress
-  const percentualMeta = Math.min(
-    Math.round((faturamentoTotal / meta.metaMensal) * 100) || 0,
-    100
-  );
+  const percentualMeta = monthlyGoalProgress.cappedPercentage;
 
-  const handleSaveMeta = (e: React.FormEvent) => {
+  const handleSaveMeta = async (e: React.FormEvent) => {
     e.preventDefault();
-    const valor = parseFloat(tempMetaValor);
-    if (!isNaN(valor) && valor > 0) {
-      setMeta({ ...meta, metaMensal: valor });
-      setEditingMeta(false);
+    dispatchMetaEditor({ type: 'saving' });
+    try {
+      const savedMeta = await saveMonthlyGoalDraft({
+        draftValue: metaEditor.draftValue,
+        yearMonth: currentYearMonth(),
+        tenantId: metaTenantId,
+        ownerUserId: metaOwnerUserId,
+      }, setMeta);
+      dispatchMetaEditor({ type: 'saved', meta: savedMeta });
+    } catch (error: any) {
+      dispatchMetaEditor({
+        type: 'failed',
+        message: typeof error?.message === 'string'
+          && /^(Informe uma meta mensal|O mês da meta é inválido|A meta precisa estar vinculada)/.test(error.message)
+          ? error.message
+          : 'Não foi possível salvar a meta mensal. Verifique a conexão e as permissões da conta, e tente novamente.',
+      });
     }
   };
 
@@ -394,44 +423,46 @@ export default function DashboardTab({
                     <h2 className="font-serif font-bold text-xl text-slate-800">Acompanhamento de Metas</h2>
                   </div>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Faturamento focado na meta estipulada para o período de {meta.anoMes.split('-')[1]}/{meta.anoMes.split('-')[0]}.
+                    Faturamento focado na meta estipulada para o período de {currentMonthStr.split('-')[1]}/{currentMonthStr.split('-')[0]}.
                   </p>
                 </div>
 
                 <div className="flex items-center gap-3 shrink-0">
-                  {editingMeta ? (
-                    <form onSubmit={handleSaveMeta} className="flex items-center gap-2 bg-slate-50 p-1.5 rounded-lg border border-slate-200">
+                  {metaEditor.editing ? (
+                    <form onSubmit={handleSaveMeta} className="flex flex-wrap items-center gap-2 bg-slate-50 p-1.5 rounded-lg border border-slate-200" aria-label="Editar meta mensal">
                       <span className="text-xs font-mono text-slate-500 pl-1.5">R$</span>
                       <input 
-                        type="number" 
+                        type="text"
+                        inputMode="decimal"
+                        aria-label="Valor da meta mensal"
+                        aria-invalid={Boolean(metaEditor.error)}
+                        aria-describedby={metaEditor.error ? 'monthly-goal-error' : undefined}
                         className="w-28 bg-white border border-slate-200 rounded px-2 py-1 text-xs focus:outline-none focus:border-emerald-600"
-                        value={tempMetaValor}
-                        onChange={(e) => setTempMetaValor(e.target.value)}
-                        min="1"
-                        step="any"
+                        value={metaEditor.draftValue}
+                        onChange={(e) => dispatchMetaEditor({ type: 'change', value: e.target.value })}
+                        placeholder="0,00"
+                        disabled={metaEditor.saving}
                         autoFocus
                       />
-                      <button type="submit" className="bg-emerald-600 text-white hover:bg-emerald-700 px-2.5 py-1 rounded text-xs cursor-pointer">
-                        Salvar
+                      <button type="submit" disabled={metaEditor.saving} className="bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-60 px-2.5 py-1 rounded text-xs cursor-pointer">
+                        {metaEditor.saving ? 'Salvando…' : 'Salvar'}
                       </button>
-                      <button type="button" onClick={() => setEditingMeta(false)} className="text-slate-400 hover:text-slate-600 text-xs px-1.5">
+                      <button type="button" disabled={metaEditor.saving} onClick={() => dispatchMetaEditor({ type: 'cancel', meta })} className="text-slate-400 hover:text-slate-600 disabled:opacity-60 text-xs px-1.5">
                         Cancelar
                       </button>
+                      {metaEditor.error && <p id="monthly-goal-error" role="alert" className="basis-full px-1 text-xs text-red-700">{metaEditor.error}</p>}
                     </form>
                   ) : (
                     <div className="text-right">
                       <span className="text-[10px] uppercase font-mono tracking-wider text-slate-400 block">Meta Mensal</span>
                       <div className="flex items-center gap-2">
                         <span className="font-mono font-bold text-slate-700 text-sm">{formatarMoeda(meta.metaMensal)}</span>
-                        {currentUser?.role === 'Administrador' && (
+                        {canEditMeta && (
                           <button 
-                            onClick={() => {
-                              setTempMetaValor(meta.metaMensal.toString());
-                              setEditingMeta(true);
-                            }} 
+                            onClick={() => dispatchMetaEditor({ type: 'open', meta })}
                             className="text-xs text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer font-bold"
                           >
-                            Ajustar
+                            {meta.metaMensal > 0 ? 'Editar' : 'Definir'}
                           </button>
                         )}
                       </div>
@@ -444,7 +475,7 @@ export default function DashboardTab({
               <div className="space-y-2 mt-4">
                 <div className="flex justify-between text-xs font-mono">
                   <span className="text-slate-500 font-bold">Progresso Atual: <strong className="text-emerald-700">{percentualMeta}%</strong></span>
-                  <span className="text-slate-500 font-bold">{formatarMoeda(faturamentoTotal)} de {formatarMoeda(meta.metaMensal)}</span>
+                  <span className="text-slate-500 font-bold">{formatarMoeda(faturamentoMesAtual)} de {formatarMoeda(meta.metaMensal)}</span>
                 </div>
                 <div className="w-full bg-slate-100 rounded-full h-3.5 overflow-hidden border border-slate-200/50">
                   <motion.div 
@@ -460,13 +491,13 @@ export default function DashboardTab({
                     }`}
                   />
                 </div>
-                {percentualMeta >= 100 ? (
+                {monthlyGoalProgress.reached ? (
                   <p className="text-[11px] text-emerald-700 font-serif italic mt-1 font-bold">
                     ✨ Parabéns! Você superou a meta de vendas comercial estabelecida para o período!
                   </p>
                 ) : (
                   <p className="text-[11px] text-slate-400 font-serif italic mt-1">
-                    Faltam <strong>{formatarMoeda(Math.max(meta.metaMensal - faturamentoTotal, 0))}</strong> para atingir a meta comercial.
+                    Faltam <strong>{formatarMoeda(monthlyGoalProgress.remaining)}</strong> para atingir a meta comercial.
                   </p>
                 )}
               </div>
@@ -478,9 +509,9 @@ export default function DashboardTab({
             <div className="flex justify-between items-center mb-3">
               <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider">Desempenho Comercial Mensal vs. Meta</span>
               <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
-                faturamentoTotal >= meta.metaMensal ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'
+                monthlyGoalProgress.reached ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'
               }`}>
-                {faturamentoTotal >= meta.metaMensal ? 'META ALCANÇADA' : 'EM ANDAMENTO'}
+                {monthlyGoalProgress.reached ? 'META ALCANÇADA' : 'EM ANDAMENTO'}
               </span>
             </div>
 
