@@ -24,6 +24,7 @@ import {
   nextCommercialCode,
   resolveCommercialCodeTenant,
 } from './commercialCodeLogic.mjs';
+import { currentYearMonth, readDemoMonthlyGoal, selectMonthlyGoal, writeDemoMonthlyGoal } from './monthlyGoal.mjs';
 import { motion, AnimatePresence } from 'motion/react';
 import { Representada, Cliente, Lead, Pedido, MetaVendas, Produto, Usuario, EmpresaRepresentacao, CommissionRule } from './types';
 import { auth, isSystemAdminAccount } from './firebase-app';
@@ -81,7 +82,12 @@ export default function App() {
   const [clientes, setClientes] = useState<Cliente[]>(() => isDemoMode ? DEMO_CLIENTES : []);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [pedidos, setPedidos] = useState<Pedido[]>(() => isDemoMode ? DEMO_PEDIDOS : []);
-  const [meta, setMeta] = useState<MetaVendas>(() => isDemoMode ? DEMO_METAS : { metaMensal: 0, anoMes: new Date().toISOString().slice(0, 7) });
+  const [meta, setMeta] = useState<MetaVendas>(() => {
+    if (!isDemoMode) return { metaMensal: 0, anoMes: currentYearMonth() };
+    const activeMonth = currentYearMonth();
+    return readDemoMonthlyGoal(window.localStorage, DEMO_EMPRESA_ID, DEMO_USUARIOS[0].id, activeMonth)
+      || { ...DEMO_METAS, anoMes: activeMonth };
+  });
   const [commissionRules, setCommissionRules] = useState<CommissionRule[]>([]);
   const [produtos, setProdutos] = useState<Produto[]>(() => isDemoMode ? DEMO_PRODUTOS : []);
   const [empresas, setEmpresas] = useState<EmpresaRepresentacao[]>(() => isDemoMode ? DEMO_EMPRESAS : []);
@@ -395,7 +401,7 @@ export default function App() {
       dataPermissions.verProdutos ? firebaseServices.getProdutos(scope) : Promise.resolve([]),
       firebaseServices.getEmpresas(scope),
       firebaseServices.getUsuarios(scope, currentUser, canManageUsers),
-      dataPermissions.verFinanceiro ? firebaseServices.getMeta(scope) : Promise.resolve({ metaMensal: 0, anoMes: new Date().toISOString().slice(0, 7), empresaRepresentacaoId: scope.tenantId }),
+      dataPermissions.verFinanceiro ? firebaseServices.getMeta(scope, false, currentUser.id) : Promise.resolve({ metaMensal: 0, anoMes: currentYearMonth(), empresaRepresentacaoId: scope.tenantId }),
       dataPermissions.verFinanceiro ? firebaseServices.getCommissionRules(scope) : Promise.resolve([]),
     ])).then(([repData, cliData, leadData, pedData, prodData, empData, usrData, metaData, commissionRuleData]) => {
       if (cancelled) return;
@@ -507,8 +513,16 @@ export default function App() {
       }
       if (dataPermissions.verFinanceiro) {
         subscribe('meta', (snapshot) => {
-          const matching = scope.tenantId === 'all' ? snapshot.docs[0] : snapshot.docs.find((item: any) => item.data().empresaRepresentacaoId === scope.tenantId);
-          if (matching) setMeta(matching.data() as MetaVendas);
+          const records = snapshot.docs.map((item: any) => ({ ...item.data(), id: item.id }) as MetaVendas);
+          if (scope.systemAdmin && scope.tenantId === 'all') {
+            if (records[0]) setMeta(records[0]);
+            return;
+          }
+          setMeta(selectMonthlyGoal(records, {
+            tenantId: scope.tenantId,
+            ownerUserId: currentUser.id,
+            defaultYearMonth: currentYearMonth(),
+          }) as MetaVendas);
         });
         subscribe('regras_comissao', (snapshot) => setCommissionRules(snapshot.docs.map((item: any) => item.data() as CommissionRule)));
       }
@@ -987,8 +1001,24 @@ export default function App() {
   };
 
   const handleSetMeta = async (newMeta: MetaVendas) => {
+    if (!currentUser || !getUserPermissions(currentUser).verFinanceiro) {
+      throw new Error('Este usuário não tem permissão para editar a própria meta mensal.');
+    }
+    const ownerTenantId = currentUser.empresaRepresentacaoId || '';
+    const selectedTenantId = systemAdmin ? activeEmpresaId : ownerTenantId;
+    if (!ownerTenantId || !selectedTenantId || selectedTenantId === 'all' || selectedTenantId !== ownerTenantId
+      || newMeta.empresaRepresentacaoId !== ownerTenantId || newMeta.ownerUserId !== currentUser.id) {
+      throw new Error('A meta precisa pertencer ao próprio usuário e à empresa ativa.');
+    }
+    if (!isDemoMode && auth.currentUser?.uid !== currentUser.id) {
+      throw new Error('A sessão autenticada não corresponde ao usuário da meta.');
+    }
+    if (isDemoMode) {
+      writeDemoMonthlyGoal(window.localStorage, newMeta);
+    } else {
+      await (await loadFirebaseServices()).saveMeta(newMeta);
+    }
     setMeta(newMeta);
-    if (!isDemoMode) await (await loadFirebaseServices()).saveMeta(newMeta);
   };
 
   const handleSaveCommissionRule = async (rule: CommissionRule) => {
@@ -1057,7 +1087,7 @@ export default function App() {
         getUserPermissions(currentUser).verProdutos ? firebaseServices.getProdutos(scope, true) : Promise.resolve([]),
         firebaseServices.getEmpresas(scope, true),
         firebaseServices.getUsuarios(scope, currentUser, canManageUsers, true),
-        getUserPermissions(currentUser).verFinanceiro ? firebaseServices.getMeta(scope, true) : Promise.resolve({ metaMensal: 0, anoMes: new Date().toISOString().slice(0, 7), empresaRepresentacaoId: scope.tenantId }),
+        getUserPermissions(currentUser).verFinanceiro ? firebaseServices.getMeta(scope, true, currentUser.id) : Promise.resolve({ metaMensal: 0, anoMes: currentYearMonth(), empresaRepresentacaoId: scope.tenantId }),
         getUserPermissions(currentUser).verFinanceiro ? firebaseServices.getCommissionRules(scope, true) : Promise.resolve([]),
       ]);
       setRepresentadas(repData);
@@ -1508,10 +1538,13 @@ export default function App() {
                     representadas={filteredRepresentadas}
                     meta={meta}
                     setMeta={handleSetMeta}
+                    canEditMeta={Boolean(currentUser && getUserPermissions(currentUser).verFinanceiro
+                      && (!systemAdmin || activeEmpresaId === currentUser.empresaRepresentacaoId))}
+                    metaOwnerUserId={currentUser?.id || ''}
+                    metaTenantId={currentUser?.empresaRepresentacaoId || ''}
                     onNavigateToTab={setActiveTab}
                     onEditPedido={handleViewAndEditPedido}
                     empresaRepresentacao={activeEmpresa}
-                    currentUser={currentUser}
                   />
                 )}
 
