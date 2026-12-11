@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { normalizeOrderTextDraft } from './orderTextDraft.js';
+import { isModuleEnabled } from './moduleRegistry.mjs';
 
 export interface OrderTextDraftApiResult {
   status: number;
@@ -81,6 +82,15 @@ async function getAuthorizedOrderDraftProfile(authorization: string): Promise<{ 
 
   const permissions = profile.permissoes && typeof profile.permissoes === 'object' ? profile.permissoes : {};
   if (profile.role !== 'Administrador' && permissions.criarPedidos === false) return null;
+  const tenantId = profile.empresaRepresentacaoId;
+  const moduleResponse = await fetch(
+    `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/(default)/documents/tenantModuleConfig/${encodeURIComponent(tenantId)}`,
+    { headers: { Authorization: `Bearer ${idToken}` } },
+  );
+  if (!moduleResponse.ok) return null;
+  const moduleDocument = await moduleResponse.json() as { fields?: Record<string, any> };
+  const moduleConfig = readFirestoreFields(moduleDocument.fields || {});
+  if (!isModuleEnabled(moduleConfig, tenantId, 'pedidos')) return null;
   return { uid: tokenClaims.sub };
 }
 

@@ -18,13 +18,14 @@
     "test:user-permissions": "node --import tsx --test tests/user-permissions.test.ts",
     "test:user-profile-sync": "node --test tests/user-profile-sync.test.mjs",
     "test:order-text-draft": "node --import tsx --test tests/order-text-draft.test.ts",
+    "test:order-text-api": "node --import tsx --test tests/order-text-api-module.test.ts",
     "test:order-freight": "node --import tsx --test tests/order-freight.test.ts",
     "test:order-cubage": "node --test tests/order-cubage.test.mjs",
     "test:order-copy": "node --import tsx --test tests/order-copy-visibility.test.ts",
     "test:commission-reconciliation": "node --import tsx --test tests/commission-reconciliation.test.ts",
     "test:monthly-goal": "node --test tests/monthly-goal.test.mjs",
     "test:rai": "node --import tsx --test tests/rai-core.test.ts",
-    "test:firestore-rules": "npx --yes firebase-tools@14.27.0 emulators:exec --project demo-representapro-security --only firestore \"node tests/firestore.rules.test.mjs\"",
+    "test:firestore-rules": "npx --yes firebase-tools@14.27.0 emulators:exec --project demo-representapro-modules --only firestore \"node tests/firestore.rules.test.mjs\"",
     "audit:firestore-tenants": "node scripts/audit-firestore-tenant-readiness.mjs",
     "cleanup:firestore-secrets": "node scripts/cleanup-firestore-sensitive-fields.mjs",
     "test:product-catalog": "node --test tests/product-catalog-logic.test.mjs",
@@ -33,8 +34,8 @@
     "test:catalog-xlsx": "node --test tests/catalog-xlsx.test.mjs",
     "test:order-email": "node --import tsx --test tests/order-email-send.test.mjs",
     "test:order-email-api": "node --import tsx --test tests/order-email-api-entrypoints.test.mjs",
-    "test:order-email-emulator": "npx --yes firebase-tools@14.27.0 emulators:exec --project demo-representapro-email --only auth,firestore \"node --import tsx --test tests/order-email-emulator.test.mjs\"",
-    "test:module-foundation": "node --test src/moduleRegistry.test.mjs tests/deployment-environment.test.mjs tests/module-access.test.mjs"
+    "test:order-email-emulator": "npx --yes firebase-tools@14.27.0 emulators:exec --project demo-representapro-modules --only auth,firestore \"node --import tsx --test tests/order-email-emulator.test.mjs\"",
+    "test:module-foundation": "node --test src/moduleRegistry.test.mjs tests/deployment-environment.test.mjs tests/lab-environment.test.mjs tests/module-access.test.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

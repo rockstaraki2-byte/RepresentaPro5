@@ -17,7 +17,7 @@ export const config = {
 };
 
 const runtimeMode = resolveOrderEmailRuntimeMode(process.env);
-const emulatorProjectId = process.env.VITE_FIREBASE_PROJECT_ID || 'demo-representapro-email';
+const emulatorProjectId = process.env.VITE_FIREBASE_PROJECT_ID || 'demo-representapro-modules';
 const emulatorReady = runtimeMode === 'emulator' && /^demo-[a-z0-9-]+$/i.test(emulatorProjectId);
 const firebaseRuntimeMode = runtimeMode === 'production' || emulatorReady ? runtimeMode : 'disabled';
 

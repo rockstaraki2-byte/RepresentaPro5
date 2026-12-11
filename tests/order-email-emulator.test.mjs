@@ -8,7 +8,7 @@ import nodemailer from 'nodemailer';
 import { generateCanonicalOrderPdf } from '../src/orderEmailPdf.ts';
 import { createOrderEmailSendMail } from '../src/orderEmailRuntime.mjs';
 
-const projectId = 'demo-representapro-email';
+const projectId = 'demo-representapro-modules';
 const tenantId = 'emp-42';
 const uid = 'seller-demo-42';
 const email = 'seller@example.test';
@@ -144,6 +144,15 @@ it('authenticates against emulators, reads same-tenant order data, limits recipi
   await auth.createUser({ uid, email, password, emailVerified: true, displayName: 'Vendedor Demo' });
 
   await Promise.all([
+    db.doc(`tenantModuleConfig/${tenantId}`).set({
+      schemaVersion: 2,
+      tenantId,
+      enabledModules: { cadastro: true, pedidos: true, financeiro: true, relatorios: true, faturamento: true, crm: true },
+      enabledFeatures: { priceLists: false, clientStatusReport: false, creditHold: false, bulkOrders: false, subcommission: false, customerOrderLink: false },
+      updatedAt: new Date(),
+      updatedBy: 'emulator-fixture',
+      lastAuditEventId: 'fixture-event',
+    }),
     db.doc(`usuarios/${uid}`).set({
       id: uid, nome: 'Vendedor Demo', email, role: 'Representante', ativo: true,
       empresaRepresentacaoId: tenantId,

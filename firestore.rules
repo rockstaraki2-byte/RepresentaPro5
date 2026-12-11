@@ -63,6 +63,14 @@ service cloud.firestore {
             profile().get('permissoes', {}).get('verComissoes', false)) == true));
     }
 
+    function tenantPermissionEnabled(tenantId, name, defaultValue) {
+      return isSystemAdmin()
+        || (activeMember()
+          && profile().empresaRepresentacaoId == tenantId
+          && (profile().role == 'Administrador'
+            || profile().get('permissoes', {}).get(name, defaultValue) == true));
+    }
+
     function canManageUsers() {
       return permissionEnabled('gerenciarUsuarios', false);
     }
@@ -77,8 +85,12 @@ service cloud.firestore {
           && tenantId == profile().empresaRepresentacaoId);
     }
 
-    function isKnownModule(moduleKey) {
-      return moduleKey in [
+    function isKnownCoreModule(moduleKey) {
+      return moduleKey in ['cadastro', 'pedidos', 'financeiro', 'relatorios', 'faturamento', 'crm'];
+    }
+
+    function isKnownFeature(featureKey) {
+      return featureKey in [
         'priceLists', 'clientStatusReport', 'creditHold',
         'bulkOrders', 'subcommission', 'customerOrderLink'
       ];
@@ -88,15 +100,87 @@ service cloud.firestore {
       return /databases/$(database)/documents/tenantModuleConfig/$(tenantId);
     }
 
-    // Missing, malformed, or foreign-tenant config never enables a module.
-    function moduleEnabled(tenantId, moduleKey) {
+    // Validate persisted v1 documents before preserving their all-enabled
+    // migration behavior. Reads cannot rely on the stricter write rule having
+    // created the document because malformed data may predate this release.
+    function validLegacyTenantModuleConfig(config, tenantId) {
+      let modules = config.get('enabledModules', {});
+      return config.get('tenantId', '') == tenantId
+        && modules.keys().hasOnly([
+          'priceLists', 'clientStatusReport', 'creditHold',
+          'bulkOrders', 'subcommission', 'customerOrderLink'
+        ])
+        && modules.priceLists is bool
+        && modules.clientStatusReport is bool
+        && modules.creditHold is bool
+        && modules.bulkOrders is bool
+        && modules.subcommission is bool
+        && modules.customerOrderLink is bool;
+    }
+
+    // A valid v1 document keeps every core area enabled and preserves its six
+    // former feature flags during the in-memory migration.
+    function featureParentsEnabledInConfig(config, featureKey) {
+      let modules = config.get('enabledModules', {});
+      return config.get('schemaVersion', 0) == 1
+        || (featureKey == 'priceLists' && modules.get('cadastro', false) == true)
+        || (featureKey == 'clientStatusReport' && modules.get('relatorios', false) == true)
+        || (featureKey == 'creditHold' && modules.get('financeiro', false) == true && modules.get('pedidos', false) == true)
+        || (featureKey == 'bulkOrders' && modules.get('pedidos', false) == true)
+        || (featureKey == 'subcommission' && modules.get('financeiro', false) == true)
+        || (featureKey == 'customerOrderLink' && modules.get('pedidos', false) == true);
+    }
+
+    function coreModuleEnabled(tenantId, moduleKey) {
       let configPath = tenantModuleConfigPath(tenantId);
-      return isKnownModule(moduleKey)
-        && canAccessTenant(tenantId)
-        && exists(configPath)
-        && get(configPath).data.get('schemaVersion', 0) == 1
-        && get(configPath).data.get('tenantId', '') == tenantId
-        && get(configPath).data.get('enabledModules', {}).get(moduleKey, false) == true;
+      let config = get(configPath).data;
+      // Preserve legacy v1 access only when its stored tenant and old flag map
+      // still satisfy the original schema.
+      return (config.get('schemaVersion', 0) == 1
+          && validLegacyTenantModuleConfig(config, tenantId))
+        || (config.get('schemaVersion', 0) == 2
+          && config.get('enabledModules', {}).get(moduleKey, false) == true);
+    }
+
+    function featureEnabled(tenantId, featureKey) {
+      let configPath = tenantModuleConfigPath(tenantId);
+      let config = get(configPath).data;
+      return config is map
+        && config.get('tenantId', '') == tenantId
+        && (((config.get('schemaVersion', 0) == 1
+              && validLegacyTenantModuleConfig(config, tenantId)
+              && config.get('enabledModules', {}).get(featureKey, false) == true)
+            || (config.get('schemaVersion', 0) == 2
+              && config.get('enabledFeatures', {}).get(featureKey, false) == true))
+          && featureParentsEnabledInConfig(config, featureKey));
+    }
+
+    function cadastroModuleEnabled(tenantId) {
+      let config = get(tenantModuleConfigPath(tenantId)).data;
+      return (config.get('schemaVersion', 0) == 1
+          && validLegacyTenantModuleConfig(config, tenantId))
+        || (config.get('schemaVersion', 0) == 2
+          && config.get('enabledModules', {}).get('cadastro', false) == true);
+    }
+
+    // The lead schema is the largest rule expression in this file. Keep its
+    // module gate specialized so CRM enforcement does not push valid lead
+    // writes over Firestore's expression budget.
+    function crmModuleEnabled(tenantId) {
+      let configPath = tenantModuleConfigPath(tenantId);
+      let config = get(configPath).data;
+      return (config.get('schemaVersion', 0) == 1
+          && validLegacyTenantModuleConfig(config, tenantId))
+        || (config.get('schemaVersion', 0) == 2
+          && config.get('enabledModules', {}).get('crm', false) == true);
+    }
+
+    function moduleEnabled(tenantId, moduleKey) {
+      return moduleKey == 'cadastro'
+        ? cadastroModuleEnabled(tenantId)
+        : isKnownCoreModule(moduleKey)
+        ? coreModuleEnabled(tenantId, moduleKey)
+        : (isKnownFeature(moduleKey) && featureEnabled(tenantId, moduleKey));
     }
 
     // Every module-specific collection must use this function in its allow
@@ -140,17 +224,27 @@ service cloud.firestore {
     }
 
     function leadMemberAccess(data, requireEdit) {
-      let memberProfile = profile();
-      let role = memberProfile.get('role', '');
-      let permissions = memberProfile.get('permissoes', {});
+      let role = profile().get('role', '');
+      let permissions = profile().get('permissoes', {});
       return activeMember()
-        && data.get('empresaRepresentacaoId', '') == memberProfile.get('empresaRepresentacaoId', '')
+        && data.get('empresaRepresentacaoId', '') == profile().get('empresaRepresentacaoId', '')
         && (role == 'Administrador'
           || (permissions.get('verLeads', true) == true
             && (!requireEdit || permissions.get('editarLeads', true) == true)
             && (permissions.get('verTodosLeads', role == 'Representante') == true
               || data.get('responsavelUserId', '') == request.auth.uid
-              || data.get('responsavelUserId', '') == memberProfile.get('legacyId', ''))));
+              || data.get('responsavelUserId', '') == profile().get('legacyId', ''))));
+    }
+
+    function canCreateLead(data) {
+      let role = profile().get('role', '');
+      let permissions = profile().get('permissoes', {});
+      return isSystemAdmin()
+        || (activeMember()
+          && data.get('empresaRepresentacaoId', '') == profile().get('empresaRepresentacaoId', '')
+          && (role == 'Administrador'
+            || (permissions.get('verLeads', true) == true
+              && permissions.get('editarLeads', true) == true)));
     }
 
     function canReadLead(data) {
@@ -256,38 +350,104 @@ service cloud.firestore {
     }
 
     function validTenantModuleConfig(data, tenantId) {
-      let flags = data.get('enabledModules', {});
-      return data.keys().hasAll(['schemaVersion', 'tenantId', 'enabledModules', 'updatedAt', 'updatedBy'])
-        && data.keys().hasOnly(['schemaVersion', 'tenantId', 'enabledModules', 'updatedAt', 'updatedBy'])
-        && data.schemaVersion == 1
+      let modules = data.get('enabledModules', {});
+      let features = data.get('enabledFeatures', {});
+      let anyOtherModule = modules.get('pedidos', false) || modules.get('financeiro', false)
+        || modules.get('relatorios', false) || modules.get('faturamento', false) || modules.get('crm', false);
+      let anyFeature = features.get('priceLists', false) || features.get('clientStatusReport', false)
+        || features.get('creditHold', false) || features.get('bulkOrders', false)
+        || features.get('subcommission', false) || features.get('customerOrderLink', false);
+      return data.keys().hasAll([
+          'schemaVersion', 'tenantId', 'enabledModules', 'enabledFeatures',
+          'updatedAt', 'updatedBy', 'lastAuditEventId'
+        ])
+        && data.keys().hasOnly([
+          'schemaVersion', 'tenantId', 'enabledModules', 'enabledFeatures',
+          'updatedAt', 'updatedBy', 'lastAuditEventId'
+        ])
+        && data.schemaVersion == 2
         && data.tenantId == tenantId
-        && flags is map
-        && flags.keys().hasAll([
+        && modules is map
+        && modules.keys().hasAll(['cadastro', 'pedidos', 'financeiro', 'relatorios', 'faturamento', 'crm'])
+        && modules.keys().hasOnly(['cadastro', 'pedidos', 'financeiro', 'relatorios', 'faturamento', 'crm'])
+        && modules.cadastro is bool && modules.pedidos is bool && modules.financeiro is bool
+        && modules.relatorios is bool && modules.faturamento is bool && modules.crm is bool
+        && features is map
+        && features.keys().hasAll([
           'priceLists', 'clientStatusReport', 'creditHold',
           'bulkOrders', 'subcommission', 'customerOrderLink'
         ])
-        && flags.keys().hasOnly([
+        && features.keys().hasOnly([
           'priceLists', 'clientStatusReport', 'creditHold',
           'bulkOrders', 'subcommission', 'customerOrderLink'
         ])
-        && flags.priceLists is bool
-        && flags.clientStatusReport is bool
-        && flags.creditHold is bool
-        && flags.bulkOrders is bool
-        && flags.subcommission is bool
-        && flags.customerOrderLink is bool
+        && features.priceLists is bool && features.clientStatusReport is bool
+        && features.creditHold is bool && features.bulkOrders is bool
+        && features.subcommission is bool && features.customerOrderLink is bool
+        && (!anyOtherModule && !anyFeature || modules.cadastro == true)
+        && (!features.priceLists || modules.cadastro)
+        && (!features.clientStatusReport || modules.relatorios)
+        && (!features.creditHold || (modules.financeiro && modules.pedidos))
+        && (!features.bulkOrders || modules.pedidos)
+        && (!features.subcommission || modules.financeiro)
+        && (!features.customerOrderLink || modules.pedidos)
         && data.updatedAt == request.time
-        && data.updatedBy == request.auth.uid;
+        && data.updatedBy == request.auth.uid
+        && data.lastAuditEventId is string && data.lastAuditEventId.size() > 0;
     }
 
     function validTenantModuleAudit(data, tenantId) {
-      return data.keys().hasAll(['tenantId', 'moduleKey', 'enabled', 'actorUid', 'occurredAt'])
-        && data.keys().hasOnly(['tenantId', 'moduleKey', 'enabled', 'actorUid', 'occurredAt'])
+      let modules = data.get('enabledModules', {});
+      let features = data.get('enabledFeatures', {});
+      return data.keys().hasAll([
+          'tenantId', 'actorUid', 'occurredAt', 'enabledModules', 'enabledFeatures', 'configEventId'
+        ])
+        && data.keys().hasOnly([
+          'tenantId', 'actorUid', 'occurredAt', 'enabledModules', 'enabledFeatures', 'configEventId'
+        ])
         && data.tenantId == tenantId
-        && isKnownModule(data.moduleKey)
-        && data.enabled is bool
         && data.actorUid == request.auth.uid
-        && data.occurredAt == request.time;
+        && data.occurredAt == request.time
+        && modules is map && features is map
+        && data.configEventId is string && data.configEventId.size() > 0
+        && modules.keys().hasAll(['cadastro', 'pedidos', 'financeiro', 'relatorios', 'faturamento', 'crm'])
+        && modules.keys().hasOnly(['cadastro', 'pedidos', 'financeiro', 'relatorios', 'faturamento', 'crm'])
+        && modules.cadastro is bool && modules.pedidos is bool && modules.financeiro is bool
+        && modules.relatorios is bool && modules.faturamento is bool && modules.crm is bool
+        && features.keys().hasAll([
+          'priceLists', 'clientStatusReport', 'creditHold',
+          'bulkOrders', 'subcommission', 'customerOrderLink'
+        ])
+        && features.keys().hasOnly([
+          'priceLists', 'clientStatusReport', 'creditHold',
+          'bulkOrders', 'subcommission', 'customerOrderLink'
+        ])
+        && features.priceLists is bool && features.clientStatusReport is bool
+        && features.creditHold is bool && features.bulkOrders is bool
+        && features.subcommission is bool && features.customerOrderLink is bool;
+    }
+
+    function configHasAuditAfter(tenantId, data) {
+      let eventId = data.get('lastAuditEventId', '');
+      let eventPath = /databases/$(database)/documents/tenantModuleConfigAudit/$(tenantId)/events/$(eventId);
+      return eventId is string && existsAfter(eventPath)
+        && getAfter(eventPath).data.get('tenantId', '') == tenantId
+        && getAfter(eventPath).data.get('actorUid', '') == request.auth.uid
+        && getAfter(eventPath).data.get('configEventId', '') == eventId
+        && getAfter(eventPath).data.get('occurredAt', null) == request.time
+        && getAfter(eventPath).data.get('enabledModules', {}) == data.enabledModules
+        && getAfter(eventPath).data.get('enabledFeatures', {}) == data.enabledFeatures;
+    }
+
+    function auditHasConfigAfter(tenantId, eventId, data) {
+      let configPath = tenantModuleConfigPath(tenantId);
+      return existsAfter(configPath)
+        && getAfter(configPath).data.get('tenantId', '') == tenantId
+        && getAfter(configPath).data.get('lastAuditEventId', '') == eventId
+        && getAfter(configPath).data.get('updatedBy', '') == request.auth.uid
+        && getAfter(configPath).data.get('updatedAt', null) == request.time
+        && getAfter(configPath).data.get('enabledModules', {}) == data.enabledModules
+        && getAfter(configPath).data.get('enabledFeatures', {}) == data.enabledFeatures;
     }
 
     function validUser(data, id) {
@@ -471,21 +631,26 @@ service cloud.firestore {
         && data.codigoComercial == expectedCommercialCode(data.ultimoNumero);
     }
 
-    function canAllocateCommercialCode(tenantId, tipoCadastro) {
+    function canManageCommercialCode(tenantId, tipoCadastro) {
       return (tipoCadastro == 'clientes' || tipoCadastro == 'representadas')
         && (isSystemAdmin()
-          || (activeMember() && profile().empresaRepresentacaoId == tenantId
-            && canAccessTenant(tenantId)
-            && ((tipoCadastro == 'clientes' && permissionEnabled('editarClientes', true))
-              || (tipoCadastro == 'representadas'
-                && (profile().role == 'Administrador' || profile().role == 'Representante')))));
+          || (tipoCadastro == 'clientes'
+            ? tenantPermissionEnabled(tenantId, 'editarClientes', true)
+            : (activeMember() && profile().empresaRepresentacaoId == tenantId
+              && (profile().role == 'Administrador' || profile().role == 'Representante'))));
+    }
+
+    function canAllocateCommercialCode(tenantId, tipoCadastro) {
+      return cadastroModuleEnabled(tenantId) && canManageCommercialCode(tenantId, tipoCadastro);
     }
 
     function commercialCounterMatchesRecord(data, tenantId, tipoCadastro) {
       let recordPath = /databases/$(database)/documents/$(tipoCadastro)/$(data.registroId);
       let claimPath = /databases/$(database)/documents/codigoComercialClaims/$(tenantId)/tipos/$(tipoCadastro)/codigos/$(data.codigoComercial);
       let requestPath = /databases/$(database)/documents/codigoComercialRequests/$(tenantId)/tipos/$(tipoCadastro)/requests/$(data.registroId);
-      return existsAfter(recordPath)
+      // A sequence reservation must point to a record newly created in this
+      // atomic allocation. It cannot be replayed against a deleted/old record.
+      return !exists(recordPath) && !exists(requestPath) && existsAfter(recordPath)
         && getAfter(recordPath).data.get('empresaRepresentacaoId', '') == tenantId
         && getAfter(recordPath).data.get('codigoComercial', '') == data.codigoComercial
         && existsAfter(claimPath)
@@ -498,7 +663,11 @@ service cloud.firestore {
       let counterPath = /databases/$(database)/documents/codigoComercialCounters/$(data.empresaRepresentacaoId)/tipos/$(tipoCadastro);
       let claimPath = /databases/$(database)/documents/codigoComercialClaims/$(data.empresaRepresentacaoId)/tipos/$(tipoCadastro)/codigos/$(data.codigoComercial);
       let requestPath = /databases/$(database)/documents/codigoComercialRequests/$(data.empresaRepresentacaoId)/tipos/$(tipoCadastro)/requests/$(data.id);
+      // Gate the actual tenant record here as well as the counter. Fresh claim
+      // and request docs prevent replaying stale reservations after deletion.
       return data.keys().hasAny(['codigoComercial'])
+        && cadastroModuleEnabled(data.empresaRepresentacaoId)
+        && !exists(claimPath) && !exists(requestPath)
         && existsAfter(counterPath)
         && getAfter(counterPath).data.get('empresaRepresentacaoId', '') == data.empresaRepresentacaoId
         && getAfter(counterPath).data.get('tipoCadastro', '') == tipoCadastro
@@ -549,17 +718,21 @@ service cloud.firestore {
         || (validId(leadId)
           && data.id == leadId
           && exists(leadPath)
-          && canEditLead(get(leadPath).data)
-          && get(leadPath).data.get('etapa', '') in ['Novo', 'Contatado', 'Em negociação']
-          && get(leadPath).data.get('empresaRepresentacaoId', '') == data.empresaRepresentacaoId
-          && get(leadPath).data.get('nomeFantasia', '') == data.nomeFantasia
-          && get(leadPath).data.get('cnpj', '') == data.get('cnpj', ''));
+          && leadSourceClientMatches(data, leadId));
     }
 
-    function validOptionalLeadString(data, fields, field, pattern) {
+    function leadSourceClientMatches(data, leadId) {
+      let sourceLead = get(/databases/$(database)/documents/leads/$(leadId)).data;
+      return canEditLead(sourceLead)
+        && sourceLead.get('etapa', '') in ['Novo', 'Contatado', 'Em negociação']
+        && sourceLead.get('empresaRepresentacaoId', '') == data.empresaRepresentacaoId
+        && sourceLead.get('nomeFantasia', '') == data.nomeFantasia
+        && sourceLead.get('cnpj', '') == data.get('cnpj', '');
+    }
+
+    function validOptionalLeadString(data, field, maxLength) {
       let value = data.get(field, '');
-      return !fields.hasAny([field])
-        || value.matches(pattern);
+      return value is string && value.size() <= maxLength;
     }
 
     function validOptionalLeadDate(data, fields) {
@@ -578,34 +751,31 @@ service cloud.firestore {
 
     function validLead(data, id) {
       let fields = data.keys();
-      return id.matches('^[A-Za-z0-9_-]{1,128}$') && data.get('id', '') == id
-        && fields.hasAll([
-          'nomeFantasia', 'etapa', 'responsavelUserId', 'criadoPorUserId', 'criadoEm', 'atualizadoEm'
-        ])
+      return validId(id) && data.get('id', '') == id
         && fields.hasOnly([
           'id', 'empresaRepresentacaoId', 'nomeFantasia', 'razaoSocial', 'cnpj', 'endereco',
           'cidade', 'uf', 'telefone', 'email', 'contato', 'origem', 'etapa', 'representadaId',
           'responsavelUserId', 'proximaAcao', 'dataProximaAcao', 'observacoes', 'motivoPerda',
           'clienteConvertidoId', 'convertidoEm', 'criadoPorUserId', 'criadoEm', 'atualizadoEm'
         ])
-        && data.nomeFantasia.matches('^[\\s\\S]{1,200}$')
+        && data.nomeFantasia is string && data.nomeFantasia.size() > 0 && data.nomeFantasia.size() <= 200
         && data.etapa in ['Novo', 'Contatado', 'Em negociação', 'Perdido', 'Convertido']
-        && data.responsavelUserId.matches('^[\\s\\S]{1,128}$')
-        && data.criadoPorUserId.matches('^[\\s\\S]{1,128}$')
-        && data.criadoEm.matches('^[\\s\\S]{1,40}$')
-        && data.atualizadoEm.matches('^[\\s\\S]{1,40}$')
-        && validOptionalLeadString(data, fields, 'razaoSocial', '^[\\s\\S]{0,250}$')
-        && validOptionalLeadString(data, fields, 'cnpj', '^[\\s\\S]{0,25}$')
-        && validOptionalLeadString(data, fields, 'endereco', '^[\\s\\S]{0,250}$')
-        && validOptionalLeadString(data, fields, 'cidade', '^[\\s\\S]{0,120}$')
-        && validOptionalLeadString(data, fields, 'uf', '^[\\s\\S]{0,2}$')
-        && validOptionalLeadString(data, fields, 'telefone', '^[\\s\\S]{0,40}$')
-        && validOptionalLeadString(data, fields, 'email', '^[\\s\\S]{0,254}$')
-        && validOptionalLeadString(data, fields, 'contato', '^[\\s\\S]{0,150}$')
-        && validOptionalLeadString(data, fields, 'origem', '^[\\s\\S]{0,80}$')
-        && validOptionalLeadString(data, fields, 'proximaAcao', '^[\\s\\S]{0,160}$')
-        && validOptionalLeadString(data, fields, 'observacoes', '^[\\s\\S]{0,1000}[\\s\\S]{0,500}$')
-        && validOptionalLeadString(data, fields, 'motivoPerda', '^[\\s\\S]{0,300}$')
+        && data.responsavelUserId is string && data.responsavelUserId.size() > 0 && data.responsavelUserId.size() <= 128
+        && data.criadoPorUserId is string && data.criadoPorUserId.size() > 0 && data.criadoPorUserId.size() <= 128
+        && data.criadoEm is string && data.criadoEm.size() > 0 && data.criadoEm.size() <= 40
+        && data.atualizadoEm is string && data.atualizadoEm.size() > 0 && data.atualizadoEm.size() <= 40
+        && validOptionalLeadString(data, 'razaoSocial', 250)
+        && validOptionalLeadString(data, 'cnpj', 25)
+        && validOptionalLeadString(data, 'endereco', 250)
+        && validOptionalLeadString(data, 'cidade', 120)
+        && validOptionalLeadString(data, 'uf', 2)
+        && validOptionalLeadString(data, 'telefone', 40)
+        && validOptionalLeadString(data, 'email', 254)
+        && validOptionalLeadString(data, 'contato', 150)
+        && validOptionalLeadString(data, 'origem', 80)
+        && validOptionalLeadString(data, 'proximaAcao', 160)
+        && validOptionalLeadString(data, 'observacoes', 1500)
+        && validOptionalLeadString(data, 'motivoPerda', 300)
         && validOptionalLeadDate(data, fields)
         && validLeadRepresentada(data)
         && ((data.etapa == 'Perdido' && data.get('motivoPerda', '') is string
@@ -630,19 +800,21 @@ service cloud.firestore {
 
     function linkedConversionClientMatchesLead(id) {
       let clientPath = /databases/$(database)/documents/clientes/$(id);
+      let client = get(clientPath).data;
       return exists(clientPath)
-        && get(clientPath).data.get('id', '') == id
-        && get(clientPath).data.get('leadOrigemId', '') == id
-        && get(clientPath).data.get('empresaRepresentacaoId', '') == resource.data.empresaRepresentacaoId
-        && get(clientPath).data.get('nomeFantasia', '') == request.resource.data.nomeFantasia
-        && get(clientPath).data.get('cnpj', '') == request.resource.data.get('cnpj', '');
+        && client.get('id', '') == id
+        && client.get('leadOrigemId', '') == id
+        && client.get('empresaRepresentacaoId', '') == resource.data.empresaRepresentacaoId
+        && client.get('nomeFantasia', '') == request.resource.data.nomeFantasia
+        && client.get('cnpj', '') == request.resource.data.get('cnpj', '');
     }
 
     function canReadMissingLeadClient(id) {
       let leadPath = /databases/$(database)/documents/leads/$(id);
+      let sourceLead = get(leadPath).data;
       return exists(leadPath)
-        && get(leadPath).data.get('id', '') == id
-        && canEditLead(get(leadPath).data)
+        && sourceLead.get('id', '') == id
+        && canEditLead(sourceLead)
         && permissionEnabled('verClientes', true)
         && permissionEnabled('editarClientes', true);
     }
@@ -794,21 +966,26 @@ service cloud.firestore {
       allow get: if canAccessTenant(tenantId);
       allow list: if false;
       allow create, update: if isSystemAdmin()
-        && validTenantModuleConfig(request.resource.data, tenantId);
+        && validTenantModuleConfig(request.resource.data, tenantId)
+        && configHasAuditAfter(tenantId, request.resource.data);
       allow delete: if false;
     }
 
     match /tenantModuleConfigAudit/{tenantId}/events/{eventId} {
       allow get, list: if isSystemAdmin();
-      allow create: if isSystemAdmin() && validTenantModuleAudit(request.resource.data, tenantId);
+      allow create: if isSystemAdmin()
+        && validTenantModuleAudit(request.resource.data, tenantId)
+        && auditHasConfigAfter(tenantId, eventId, request.resource.data);
       allow update, delete: if false;
     }
 
     // First module collection reserved for the next price-list PR. The
     // foundation enables reads only; its schema and writes land with that PR.
     match /priceLists/{id} {
-      allow get, list: if resource.data.get('empresaRepresentacaoId', '') is string
-        && moduleAccess(resource.data.empresaRepresentacaoId, 'priceLists', 'verTabelaPrecos');
+      allow get, list: if isSystemAdmin()
+        || (resource.data.get('empresaRepresentacaoId', '') is string
+          && canAccessTenant(resource.data.empresaRepresentacaoId)
+          && moduleAccess(resource.data.empresaRepresentacaoId, 'priceLists', 'verTabelaPrecos'));
       allow create, update, delete: if false;
     }
 
@@ -902,7 +1079,7 @@ service cloud.firestore {
     match /codigoComercialClaims/{tenantId}/tipos/{tipoCadastro}/codigos/{codigoComercial} {
       allow get: if canAllocateCommercialCode(tenantId, tipoCadastro);
       allow list: if false;
-      allow create: if canAllocateCommercialCode(tenantId, tipoCadastro)
+      allow create: if canManageCommercialCode(tenantId, tipoCadastro)
         && request.resource.data.keys().hasAll([
           'empresaRepresentacaoId', 'tipoCadastro', 'codigoComercial', 'registroId'
         ])
@@ -921,7 +1098,7 @@ service cloud.firestore {
     match /codigoComercialRequests/{tenantId}/tipos/{tipoCadastro}/requests/{registroId} {
       allow get: if canAllocateCommercialCode(tenantId, tipoCadastro);
       allow list: if false;
-      allow create: if canAllocateCommercialCode(tenantId, tipoCadastro)
+      allow create: if canManageCommercialCode(tenantId, tipoCadastro)
         && request.resource.data.keys().hasAll([
           'empresaRepresentacaoId', 'tipoCadastro', 'codigoComercial', 'registroId', 'payloadFingerprint'
         ])
@@ -938,8 +1115,14 @@ service cloud.firestore {
     }
 
     match /representadas/{id} {
-      allow get, list: if canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
-        && permissionEnabled('verRepresentadas', true);
+      allow get, list: if isSystemAdmin()
+        || (canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+        && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'cadastro')
+        && permissionEnabled('verRepresentadas', true));
+      // The matching sequence counter is gated by Cadastro and must be changed
+      // atomically with the record; that boundary also protects this create
+      // while keeping lead-to-client commercial transactions under the rules
+      // expression budget.
       allow create: if validRepresentada(request.resource.data, id)
         && request.resource.data.keys().hasAny(['codigoComercial'])
         && commercialRecordMatchesCounter(request.resource.data, 'representadas')
@@ -947,25 +1130,31 @@ service cloud.firestore {
           || (activeMember() && profile().role == 'Representante'))
         && canAccessTenant(request.resource.data.empresaRepresentacaoId);
       allow update: if validRepresentada(request.resource.data, id)
+        && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'cadastro')
         && request.resource.data.empresaRepresentacaoId == resource.data.empresaRepresentacaoId
         && request.resource.data.get('codigoComercial', '') == resource.data.get('codigoComercial', '')
         && isTenantAdmin() && canAccessTenant(resource.data.empresaRepresentacaoId);
-      allow delete: if isTenantAdmin() && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''));
+      allow delete: if isTenantAdmin() && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+        && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'cadastro');
     }
 
     match /clientes/{id} {
-      allow get: if (resource == null && canReadMissingLeadClient(id))
+      allow get: if isSystemAdmin()
+        || (resource == null && canReadMissingLeadClient(id))
         || (resource != null && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+          && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'cadastro')
           && permissionEnabled('verClientes', true));
-      allow list: if canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
-        && permissionEnabled('verClientes', true);
+      allow list: if isSystemAdmin()
+        || (canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+        && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'cadastro')
+        && permissionEnabled('verClientes', true));
       allow create: if validCliente(request.resource.data, id)
         && request.resource.data.keys().hasAny(['codigoComercial'])
         && commercialRecordMatchesCounter(request.resource.data, 'clientes')
         && validLeadSourceClient(request.resource.data)
-        && permissionEnabled('editarClientes', true)
-        && canAccessTenant(request.resource.data.empresaRepresentacaoId);
+        && tenantPermissionEnabled(request.resource.data.empresaRepresentacaoId, 'editarClientes', true);
       allow update: if validCliente(request.resource.data, id)
+        && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'cadastro')
         && request.resource.data.empresaRepresentacaoId == resource.data.empresaRepresentacaoId
         && request.resource.data.get('codigoComercial', '') == resource.data.get('codigoComercial', '')
         && request.resource.data.get('leadOrigemId', '') == resource.data.get('leadOrigemId', '')
@@ -974,39 +1163,48 @@ service cloud.firestore {
             && request.resource.data.get('cnpj', '') == resource.data.get('cnpj', '')))
         && permissionEnabled('editarClientes', true) && canAccessTenant(resource.data.empresaRepresentacaoId);
       allow delete: if !resource.data.keys().hasAny(['leadOrigemId'])
+        && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'cadastro')
         && permissionEnabled('editarClientes', true)
         && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''));
     }
 
     match /leads/{id} {
-      allow get, list: if canReadLead(resource.data);
-      allow create: if validLead(request.resource.data, id)
+      allow get, list: if isSystemAdmin()
+        || (crmModuleEnabled(resource.data.get('empresaRepresentacaoId', ''))
+          && canReadLead(resource.data));
+      allow create: if crmModuleEnabled(request.resource.data.get('empresaRepresentacaoId', ''))
+        && canCreateLead(request.resource.data)
         && request.resource.data.etapa != 'Convertido'
         && request.resource.data.responsavelUserId == request.auth.uid
         && request.resource.data.criadoPorUserId == request.auth.uid
-        && permissionEnabled('verLeads', true)
-        && permissionEnabled('editarLeads', true)
-        && canAccessTenant(request.resource.data.empresaRepresentacaoId);
-      allow update: if validLead(request.resource.data, id)
+        && validLead(request.resource.data, id);
+      allow update: if crmModuleEnabled(resource.data.get('empresaRepresentacaoId', ''))
+        && canEditLead(resource.data)
         && request.resource.data.empresaRepresentacaoId == resource.data.empresaRepresentacaoId
         && request.resource.data.responsavelUserId == resource.data.responsavelUserId
         && request.resource.data.criadoPorUserId == resource.data.criadoPorUserId
         && request.resource.data.criadoEm == resource.data.criadoEm
-        && canEditLead(resource.data)
+        && validLead(request.resource.data, id)
         && validLeadConversion(id);
     }
 
     match /produtos/{id} {
       // Product creation checks deterministic product IDs and code reservations in one transaction.
-      allow get: if (resource == null
+      allow get: if isSystemAdmin()
+        || (resource == null
           && permissionEnabled('verProdutos', true)
-          && permissionEnabled('editarProdutos', false))
+          && permissionEnabled('editarProdutos', false)
+          && moduleEnabled(profile().empresaRepresentacaoId, 'cadastro'))
         || (resource != null
           && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+          && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'cadastro')
           && permissionEnabled('verProdutos', true));
-      allow list: if canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
-        && permissionEnabled('verProdutos', true);
+      allow list: if isSystemAdmin()
+        || (canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+        && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'cadastro')
+        && permissionEnabled('verProdutos', true));
       allow create: if validTenantRecord(request.resource.data, id)
+        && moduleEnabled(request.resource.data.empresaRepresentacaoId, 'cadastro')
         && request.resource.data.keys().hasAll(['codigo', 'nome', 'precoVenda', 'unidade', 'ativo'])
         && request.resource.data.codigo is string && request.resource.data.codigo.size() <= 100
         && request.resource.data.nome is string && request.resource.data.nome.size() <= 200
@@ -1018,6 +1216,7 @@ service cloud.firestore {
         && permissionEnabled('editarProdutos', false)
         && canAccessTenant(request.resource.data.empresaRepresentacaoId);
       allow update: if validTenantRecord(request.resource.data, id)
+        && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'cadastro')
         && request.resource.data.keys().hasAll(['codigo', 'nome', 'precoVenda', 'unidade', 'ativo'])
         && request.resource.data.empresaRepresentacaoId == resource.data.empresaRepresentacaoId
         && validProductRepresentada(request.resource.data)
@@ -1025,23 +1224,29 @@ service cloud.firestore {
         && permissionEnabled('editarProdutos', false) && canAccessTenant(resource.data.empresaRepresentacaoId);
       allow delete: if permissionEnabled('editarProdutos', false)
         && permissionEnabled('verProdutos', true)
+        && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'cadastro')
         && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''));
     }
 
     match /productCodeClaims/{id} {
-      allow get: if (resource == null
+      allow get: if isSystemAdmin()
+        || (resource == null
           && permissionEnabled('verProdutos', true)
-          && permissionEnabled('editarProdutos', false))
+          && permissionEnabled('editarProdutos', false)
+          && moduleEnabled(profile().empresaRepresentacaoId, 'cadastro'))
         || (resource != null
           && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+          && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'cadastro')
           && permissionEnabled('verProdutos', true)
           && permissionEnabled('editarProdutos', false));
       allow list: if false;
       allow create: if productCodeClaimMatchesProductAfter(id, request.resource.data)
+        && moduleEnabled(request.resource.data.empresaRepresentacaoId, 'cadastro')
         && permissionEnabled('verProdutos', true)
         && permissionEnabled('editarProdutos', false)
         && canAccessTenant(request.resource.data.empresaRepresentacaoId);
       allow update: if productCodeClaimMatchesProductAfter(id, request.resource.data)
+        && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'cadastro')
         && resource.data.empresaRepresentacaoId == request.resource.data.empresaRepresentacaoId
         && resource.data.representadaId == request.resource.data.representadaId
         && staleProductCodeClaimCanBeReassigned()
@@ -1052,12 +1257,16 @@ service cloud.firestore {
     }
 
     match /pedidos/{id} {
-      allow get, list: if canReadOrder(resource.data);
+      allow get, list: if isSystemAdmin()
+        || (canReadOrder(resource.data)
+          && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'pedidos'));
       allow create: if validOrder(request.resource.data, id)
+        && moduleEnabled(request.resource.data.empresaRepresentacaoId, 'pedidos')
         && permissionEnabled('criarPedidos', true)
         && canAccessTenant(request.resource.data.empresaRepresentacaoId)
         && request.resource.data.createdByUserId == request.auth.uid;
       allow update: if validOrder(request.resource.data, id)
+        && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'pedidos')
         && request.resource.data.empresaRepresentacaoId == resource.data.empresaRepresentacaoId
         && request.resource.data.createdByUserId == resource.data.createdByUserId
         && canAccessTenant(resource.data.empresaRepresentacaoId)
@@ -1066,6 +1275,7 @@ service cloud.firestore {
           || validRepresentativeOrderFinancialChanges());
       allow delete: if permissionEnabled('excluirPedidos', false)
         && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+        && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'pedidos')
         && (isTenantAdmin() || ownsOrder(resource.data));
     }
 
@@ -1074,12 +1284,15 @@ service cloud.firestore {
     // record without weakening the old tenant's idempotency window.
     match /emailSendLimits/{id} {
       allow get: if activeMember()
+        && moduleEnabled(profile().empresaRepresentacaoId, 'pedidos')
         && id == 'user-' + request.auth.uid + '__tenant-' + profile().empresaRepresentacaoId;
       allow list: if false;
       allow create: if activeMember()
+        && moduleEnabled(profile().empresaRepresentacaoId, 'pedidos')
         && id == 'user-' + request.auth.uid + '__tenant-' + profile().empresaRepresentacaoId
         && validEmailSendControlCreate(request.auth.uid);
       allow update: if activeMember()
+        && moduleEnabled(profile().empresaRepresentacaoId, 'pedidos')
         && id == 'user-' + request.auth.uid + '__tenant-' + profile().empresaRepresentacaoId
         && validEmailSendControlUpdate(request.auth.uid);
       allow delete: if false;
@@ -1087,25 +1300,33 @@ service cloud.firestore {
 
     match /meta/{id} {
       allow get, list: if canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+        && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'financeiro')
         && canAccessMonthlyGoals();
-      allow create: if canWriteOwnMeta(request.resource.data, id);
+      allow create: if canWriteOwnMeta(request.resource.data, id)
+        && moduleEnabled(request.resource.data.empresaRepresentacaoId, 'financeiro');
       allow update: if canWriteOwnMeta(request.resource.data, id)
         && resource.data.ownerUserId == request.auth.uid
         && request.resource.data.ownerUserId == resource.data.ownerUserId
         && request.resource.data.empresaRepresentacaoId == resource.data.empresaRepresentacaoId
-        && request.resource.data.anoMes == resource.data.anoMes;
+        && request.resource.data.anoMes == resource.data.anoMes
+        && moduleEnabled(resource.data.empresaRepresentacaoId, 'financeiro');
       allow delete: if !resource.data.keys().hasAny(['ownerUserId'])
-        && isTenantAdmin() && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''));
+        && isTenantAdmin() && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+        && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'financeiro');
     }
 
     match /regras_comissao/{id} {
-      allow get, list: if canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
-        && permissionEnabled('verFinanceiro', false);
+      allow get, list: if isSystemAdmin()
+        || (canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+        && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'financeiro')
+        && permissionEnabled('verFinanceiro', false));
       allow create: if validCommissionRule(request.resource.data, id)
+        && moduleEnabled(request.resource.data.empresaRepresentacaoId, 'financeiro')
         && request.resource.data.criadoPorUserId == request.auth.uid
         && isTenantAdmin()
         && canAccessTenant(request.resource.data.empresaRepresentacaoId);
       allow update: if validCommissionRule(request.resource.data, id)
+        && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'financeiro')
         && request.resource.data.empresaRepresentacaoId == resource.data.empresaRepresentacaoId
         && request.resource.data.criadoPorUserId == resource.data.criadoPorUserId
         && request.resource.data.criadoEm == resource.data.criadoEm
@@ -1115,7 +1336,8 @@ service cloud.firestore {
         && isTenantAdmin()
         && canAccessTenant(resource.data.empresaRepresentacaoId);
       allow delete: if isTenantAdmin()
-        && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''));
+        && canAccessTenant(resource.data.get('empresaRepresentacaoId', ''))
+        && moduleEnabled(resource.data.get('empresaRepresentacaoId', ''), 'financeiro');
     }
 
     match /teste_conexao/{id} {

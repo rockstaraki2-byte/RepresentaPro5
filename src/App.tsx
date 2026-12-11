@@ -29,8 +29,8 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Representada, Cliente, Lead, Pedido, MetaVendas, Produto, Usuario, EmpresaRepresentacao, CommissionRule } from './types';
 import { auth, isSystemAdminAccount } from './firebase-app';
 import type { TenantScope } from './firebase';
-import { createDefaultModuleFlags } from './moduleRegistry.mjs';
-import type { ModuleFlags, ModuleKey } from './moduleRegistry.mjs';
+import { createDefaultModuleFlags, createDefaultFeatureFlags, createDefaultTenantModuleConfig, isModuleEnabled } from './moduleRegistry.mjs';
+import type { FeatureFlags, ModuleFlags, CapabilityKey, TenantModuleConfig } from './moduleRegistry.mjs';
 import {
   DEMO_EMPRESA_ID,
   DEMO_REPRESENTADAS,
@@ -93,6 +93,7 @@ export default function App() {
   const [empresas, setEmpresas] = useState<EmpresaRepresentacao[]>(() => isDemoMode ? DEMO_EMPRESAS : []);
   const [activeEmpresaId, setActiveEmpresaId] = useState<string>(() => isDemoMode ? DEMO_EMPRESA_ID : '');
   const [tenantModuleFlags, setTenantModuleFlags] = useState<ModuleFlags>(() => createDefaultModuleFlags());
+  const [tenantFeatureFlags, setTenantFeatureFlags] = useState<FeatureFlags>(() => createDefaultFeatureFlags());
   const [tenantModulesLoading, setTenantModulesLoading] = useState(true);
   const [tenantModulesError, setTenantModulesError] = useState<string | null>(null);
   const [tenantModulesServerConfirmed, setTenantModulesServerConfirmed] = useState(false);
@@ -295,16 +296,29 @@ export default function App() {
     systemAdmin,
   };
   const canManageUsers = Boolean(systemAdmin || currentUser?.role === 'Administrador' || currentUser?.permissoes?.gerenciarUsuarios);
+  const activeTenantModuleConfig: TenantModuleConfig = {
+    ...createDefaultTenantModuleConfig(activeEmpresaId),
+    enabledModules: tenantModuleFlags,
+    enabledFeatures: tenantFeatureFlags,
+  };
+  const isTenantModuleAvailable = (key: string) => isDemoMode
+    ? true
+    : systemAdmin && activeEmpresaId === 'all'
+    ? true
+    : Boolean(tenantModulesServerConfirmed && activeEmpresaId && activeEmpresaId !== 'all'
+      && isModuleEnabled(activeTenantModuleConfig, activeEmpresaId, key));
 
   useEffect(() => {
     if (isDemoMode) {
       setTenantModuleFlags(createDefaultModuleFlags());
+      setTenantFeatureFlags(createDefaultFeatureFlags());
       setTenantModulesLoading(false);
       setTenantModulesServerConfirmed(false);
       return;
     }
     if (!authReady || !isAuthenticated || !currentUser) {
       setTenantModuleFlags(createDefaultModuleFlags());
+      setTenantFeatureFlags(createDefaultFeatureFlags());
       setTenantModulesLoading(!authReady);
       setTenantModulesServerConfirmed(false);
       return;
@@ -313,6 +327,7 @@ export default function App() {
     const tenantId = systemAdmin ? activeEmpresaId : (currentUser.empresaRepresentacaoId || '');
     if (!tenantId || tenantId === 'all') {
       setTenantModuleFlags(createDefaultModuleFlags());
+      setTenantFeatureFlags(createDefaultFeatureFlags());
       setTenantModulesLoading(false);
       setTenantModulesError(null);
       setTenantModulesServerConfirmed(false);
@@ -322,14 +337,16 @@ export default function App() {
     let cancelled = false;
     let unsubscribe: (() => void) | undefined;
     setTenantModuleFlags(createDefaultModuleFlags());
+    setTenantFeatureFlags(createDefaultFeatureFlags());
     setTenantModulesLoading(true);
     setTenantModulesError(null);
     setTenantModulesServerConfirmed(false);
     void loadFirebaseServices().then((services) => {
       if (cancelled) return;
-      unsubscribe = services.subscribeTenantModuleConfig(tenantId, (flags, serverConfirmed) => {
+      unsubscribe = services.subscribeTenantModuleConfig(tenantId, (config, serverConfirmed) => {
         if (cancelled) return;
-        setTenantModuleFlags(flags);
+        setTenantModuleFlags(config.enabledModules);
+        setTenantFeatureFlags(config.enabledFeatures);
         setTenantModulesServerConfirmed(serverConfirmed);
         setTenantModulesLoading(!serverConfirmed);
         if (serverConfirmed) setTenantModulesError(null);
@@ -337,6 +354,7 @@ export default function App() {
         if (cancelled) return;
         console.warn('A configuração dos módulos não foi carregada; todos permanecem desativados.', error);
         setTenantModuleFlags(createDefaultModuleFlags());
+        setTenantFeatureFlags(createDefaultFeatureFlags());
         setTenantModulesServerConfirmed(false);
         setTenantModulesLoading(false);
         setTenantModulesError('Não foi possível confirmar os módulos desta empresa. Eles permanecem desativados.');
@@ -345,6 +363,7 @@ export default function App() {
       if (cancelled) return;
       console.warn('A configuração dos módulos não foi carregada; todos permanecem desativados.', error);
       setTenantModuleFlags(createDefaultModuleFlags());
+      setTenantFeatureFlags(createDefaultFeatureFlags());
       setTenantModulesServerConfirmed(false);
       setTenantModulesLoading(false);
       setTenantModulesError('Não foi possível carregar os módulos desta empresa. Eles permanecem desativados.');
@@ -394,15 +413,15 @@ export default function App() {
     setUsuarios([currentUser]);
 
     loadFirebaseServices().then((firebaseServices) => Promise.all([
-      dataPermissions.verRepresentadas ? firebaseServices.getRepresentadas(scope) : Promise.resolve([]),
-      dataPermissions.verClientes ? firebaseServices.getClientes(scope) : Promise.resolve([]),
-      dataPermissions.verLeads ? firebaseServices.getLeads(scope, currentUser) : Promise.resolve([]),
-      firebaseServices.getPedidos(scope, currentUser),
-      dataPermissions.verProdutos ? firebaseServices.getProdutos(scope) : Promise.resolve([]),
+      dataPermissions.verRepresentadas && isTenantModuleAvailable('cadastro') ? firebaseServices.getRepresentadas(scope) : Promise.resolve([]),
+      dataPermissions.verClientes && isTenantModuleAvailable('cadastro') ? firebaseServices.getClientes(scope) : Promise.resolve([]),
+      dataPermissions.verLeads && isTenantModuleAvailable('crm') ? firebaseServices.getLeads(scope, currentUser) : Promise.resolve([]),
+      isTenantModuleAvailable('pedidos') ? firebaseServices.getPedidos(scope, currentUser) : Promise.resolve([]),
+      dataPermissions.verProdutos && isTenantModuleAvailable('cadastro') ? firebaseServices.getProdutos(scope) : Promise.resolve([]),
       firebaseServices.getEmpresas(scope),
       firebaseServices.getUsuarios(scope, currentUser, canManageUsers),
-      dataPermissions.verFinanceiro ? firebaseServices.getMeta(scope, false, currentUser.id) : Promise.resolve({ metaMensal: 0, anoMes: currentYearMonth(), empresaRepresentacaoId: scope.tenantId }),
-      dataPermissions.verFinanceiro ? firebaseServices.getCommissionRules(scope) : Promise.resolve([]),
+      dataPermissions.verFinanceiro && isTenantModuleAvailable('financeiro') ? firebaseServices.getMeta(scope, false, currentUser.id) : Promise.resolve({ metaMensal: 0, anoMes: currentYearMonth(), empresaRepresentacaoId: scope.tenantId }),
+      dataPermissions.verFinanceiro && isTenantModuleAvailable('financeiro') ? firebaseServices.getCommissionRules(scope) : Promise.resolve([]),
     ])).then(([repData, cliData, leadData, pedData, prodData, empData, usrData, metaData, commissionRuleData]) => {
       if (cancelled) return;
       setRepresentadas(repData);
@@ -427,7 +446,7 @@ export default function App() {
     });
 
     return () => { cancelled = true; };
-  }, [isDemoMode, authReady, isAuthenticated, currentUser?.id, activeEmpresaId, systemAdmin, canManageUsers]);
+  }, [isDemoMode, authReady, isAuthenticated, currentUser?.id, activeEmpresaId, systemAdmin, canManageUsers, tenantModulesServerConfirmed, tenantModuleFlags]);
 
   // Tenant-scoped live updates. The Firestore rules reject an unfiltered query
   // for ordinary members, even if someone alters the frontend.
@@ -478,7 +497,7 @@ export default function App() {
         ));
       };
 
-      subscribe('pedidos', (snapshot) => {
+      if (isTenantModuleAvailable('pedidos')) subscribe('pedidos', (snapshot) => {
         const list = snapshot.docs.map((item: any) => item.data() as Pedido);
         if (!isFirstSnapshot.current) {
           snapshot.docChanges().forEach((change: any) => {
@@ -500,10 +519,10 @@ export default function App() {
         setPedidos(list);
         isFirstSnapshot.current = false;
       }, currentUser);
-      if (dataPermissions.verClientes) subscribe('clientes', (snapshot) => setClientes(snapshot.docs.map((item: any) => item.data() as Cliente)));
-      if (dataPermissions.verLeads) subscribe('leads', (snapshot) => setLeads(snapshot.docs.map((item: any) => item.data() as Lead)), currentUser);
-      if (dataPermissions.verRepresentadas) subscribe('representadas', (snapshot) => setRepresentadas(snapshot.docs.map((item: any) => item.data() as Representada)));
-      if (dataPermissions.verProdutos) subscribe('produtos', (snapshot) => setProdutos(snapshot.docs.map((item: any) => item.data() as Produto)));
+      if (dataPermissions.verClientes && isTenantModuleAvailable('cadastro')) subscribe('clientes', (snapshot) => setClientes(snapshot.docs.map((item: any) => item.data() as Cliente)));
+      if (dataPermissions.verLeads && isTenantModuleAvailable('crm')) subscribe('leads', (snapshot) => setLeads(snapshot.docs.map((item: any) => item.data() as Lead)), currentUser);
+      if (dataPermissions.verRepresentadas && isTenantModuleAvailable('cadastro')) subscribe('representadas', (snapshot) => setRepresentadas(snapshot.docs.map((item: any) => item.data() as Representada)));
+      if (dataPermissions.verProdutos && isTenantModuleAvailable('cadastro')) subscribe('produtos', (snapshot) => setProdutos(snapshot.docs.map((item: any) => item.data() as Produto)));
       subscribe('empresas', (snapshot) => setEmpresas(snapshot.docs.map((item: any) => item.data() as EmpresaRepresentacao)));
       if (canManageUsers) {
         subscribe('usuarios', (snapshot) => {
@@ -511,7 +530,7 @@ export default function App() {
           setUsuarios(Array.from(new Map([currentUser, ...profiles].map((profile) => [profile.id, profile])).values()));
         });
       }
-      if (dataPermissions.verFinanceiro) {
+      if (dataPermissions.verFinanceiro && isTenantModuleAvailable('financeiro')) {
         subscribe('meta', (snapshot) => {
           const records = snapshot.docs.map((item: any) => ({ ...item.data(), id: item.id }) as MetaVendas);
           if (scope.systemAdmin && scope.tenantId === 'all') {
@@ -534,7 +553,7 @@ export default function App() {
       cancelled = true;
       subscriptions.forEach((unsubscribe) => unsubscribe());
     };
-  }, [isDemoMode, authReady, isAuthenticated, currentUser?.id, activeEmpresaId, systemAdmin, canManageUsers, loading]);
+  }, [isDemoMode, authReady, isAuthenticated, currentUser?.id, activeEmpresaId, systemAdmin, canManageUsers, loading, tenantModulesServerConfirmed, tenantModuleFlags]);
 
   // --- Active selections and UI presentation filters ---
   const activeEmpresa = empresas.find((company) => company.id === activeEmpresaId) || empresas[0];
@@ -552,14 +571,15 @@ export default function App() {
   const filteredProdutos = showAllData ? produtos : produtos.filter((item) => item.empresaRepresentacaoId === activeEmpresaId);
 
   useEffect(() => {
-    const allowed = activeTab === 'dashboard' ? userPermissions.verDashboard
-      : activeTab === 'representadas' ? userPermissions.verRepresentadas
-        : activeTab === 'clientes' ? userPermissions.verClientes
-        : activeTab === 'leads' ? userPermissions.verLeads
-          : activeTab === 'produtos' ? userPermissions.verProdutos
-            : activeTab === 'financeiro' ? currentUser?.role === 'Administrador' || userPermissions.verFinanceiro
-              : activeTab === 'admin' ? currentUser?.role === 'Administrador'
-                : true;
+    const allowed = activeTab === 'dashboard' ? isTenantModuleAvailable('relatorios') && userPermissions.verDashboard
+      : activeTab === 'representadas' ? isTenantModuleAvailable('cadastro') && userPermissions.verRepresentadas
+        : activeTab === 'clientes' ? isTenantModuleAvailable('cadastro') && userPermissions.verClientes
+        : activeTab === 'leads' ? isTenantModuleAvailable('crm') && userPermissions.verLeads
+          : activeTab === 'produtos' ? isTenantModuleAvailable('cadastro') && userPermissions.verProdutos
+            : activeTab === 'pedidos' ? isTenantModuleAvailable('pedidos')
+              : activeTab === 'financeiro' ? isTenantModuleAvailable('financeiro') && (currentUser?.role === 'Administrador' || userPermissions.verFinanceiro)
+                : activeTab === 'admin' ? currentUser?.role === 'Administrador'
+                  : true;
     if (!allowed) {
       const nextTab = userPermissions.verDashboard ? 'dashboard'
         : userPermissions.verRepresentadas ? 'representadas'
@@ -569,13 +589,13 @@ export default function App() {
               : 'pedidos';
       setActiveTab(nextTab);
     }
-  }, [activeTab, currentUser?.role, userPermissions.verDashboard, userPermissions.verRepresentadas, userPermissions.verClientes, userPermissions.verLeads, userPermissions.verProdutos, userPermissions.verFinanceiro]);
+  }, [activeTab, currentUser?.role, userPermissions.verDashboard, userPermissions.verRepresentadas, userPermissions.verClientes, userPermissions.verLeads, userPermissions.verProdutos, userPermissions.verFinanceiro, tenantModulesServerConfirmed, tenantModuleFlags, activeEmpresaId]);
 
   const handleSelectEmpresa = (id: string) => {
     if (systemAdmin || isDemoMode) setActiveEmpresaId(id);
   };
 
-  const handleSetTenantModuleEnabled = async (tenantId: string, moduleKey: ModuleKey, enabled: boolean) => {
+  const handleSetTenantModuleEnabled = async (tenantId: string, moduleKey: CapabilityKey, enabled: boolean) => {
     if (!systemAdmin) throw new Error('Somente o administrador do sistema pode alterar módulos.');
     const services = await loadFirebaseServices();
     await services.setTenantModuleEnabled(tenantId, moduleKey, enabled);
@@ -1394,7 +1414,7 @@ export default function App() {
         <div className="hidden sm:flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-slate-200">
           
           {/* Tab 1: Painel Geral */}
-          {userPermissions.verDashboard && (
+          {userPermissions.verDashboard && isTenantModuleAvailable('relatorios') && (
             <button 
               id="tab-dashboard"
               onClick={() => { setActiveTab('dashboard'); setActivePedidoToEdit(null); }}
@@ -1410,7 +1430,7 @@ export default function App() {
           )}
 
           {/* Tab 2: Representadas */}
-          {userPermissions.verRepresentadas && (
+          {userPermissions.verRepresentadas && isTenantModuleAvailable('cadastro') && (
             <button 
               id="tab-representadas"
               onClick={() => { setActiveTab('representadas'); setActivePedidoToEdit(null); }}
@@ -1426,7 +1446,7 @@ export default function App() {
           )}
 
           {/* Tab 3: Clientes */}
-          {userPermissions.verClientes && (
+          {userPermissions.verClientes && isTenantModuleAvailable('cadastro') && (
             <button 
               id="tab-clientes"
               onClick={() => { setActiveTab('clientes'); setActivePedidoToEdit(null); }}
@@ -1441,7 +1461,7 @@ export default function App() {
             </button>
           )}
 
-          {userPermissions.verLeads && (
+          {userPermissions.verLeads && isTenantModuleAvailable('crm') && (
             <button
               id="tab-leads"
               onClick={() => { setActiveTab('leads'); setActivePedidoToEdit(null); }}
@@ -1457,7 +1477,7 @@ export default function App() {
           )}
 
           {/* Tab: Produtos */}
-          {userPermissions.verProdutos && (
+          {userPermissions.verProdutos && isTenantModuleAvailable('cadastro') && (
             <button 
               id="tab-produtos"
               onClick={() => { setActiveTab('produtos'); setActivePedidoToEdit(null); }}
@@ -1473,6 +1493,7 @@ export default function App() {
           )}
 
           {/* Tab 4: Pedidos / Vendas */}
+          {isTenantModuleAvailable('pedidos') && (
           <button 
             id="tab-pedidos"
             onClick={() => { setActiveTab('pedidos'); }}
@@ -1485,9 +1506,10 @@ export default function App() {
             <ShoppingCart className="w-4 h-4" />
             <span>Pedidos de Venda</span>
           </button>
+          )}
 
           {/* Tab: Financeiro */}
-          {(currentUser?.role === 'Administrador' || userPermissions.verFinanceiro) && (
+          {(currentUser?.role === 'Administrador' || userPermissions.verFinanceiro) && isTenantModuleAvailable('financeiro') && (
             <button 
               id="tab-financeiro"
               onClick={() => { setActiveTab('financeiro'); setActivePedidoToEdit(null); }}
@@ -1531,7 +1553,7 @@ export default function App() {
               transition={{ duration: 0.2 }}
             >
               <Suspense fallback={<div className="min-h-[450px] flex items-center justify-center text-sm text-slate-500">Carregando tela...</div>}>
-                {activeTab === 'dashboard' && (
+                {activeTab === 'dashboard' && isTenantModuleAvailable('relatorios') && (
                   <DashboardTab
                     pedidos={filteredPedidos}
                     clientes={filteredClientes}
@@ -1548,7 +1570,7 @@ export default function App() {
                   />
                 )}
 
-                {activeTab === 'representadas' && (
+                {activeTab === 'representadas' && isTenantModuleAvailable('cadastro') && (
                   <RepresentadasTab
                     representadas={filteredRepresentadas}
                     pedidos={filteredPedidos}
@@ -1560,7 +1582,7 @@ export default function App() {
                   />
                 )}
 
-                {activeTab === 'clientes' && (
+                {activeTab === 'clientes' && isTenantModuleAvailable('cadastro') && (
                   <ClientesTab
                     clientes={filteredClientes}
                     pedidos={filteredPedidos}
@@ -1573,7 +1595,7 @@ export default function App() {
                   />
                 )}
 
-                {activeTab === 'leads' && userPermissions.verLeads && (
+                {activeTab === 'leads' && isTenantModuleAvailable('crm') && userPermissions.verLeads && (
                   <LeadsTab
                     leads={filteredLeads}
                     clientes={filteredClientes}
@@ -1590,7 +1612,7 @@ export default function App() {
                   />
                 )}
 
-                {activeTab === 'produtos' && (
+                {activeTab === 'produtos' && isTenantModuleAvailable('cadastro') && (
                   <ProdutosTab
                     produtos={filteredProdutos}
                     representadas={filteredRepresentadas}
@@ -1602,7 +1624,7 @@ export default function App() {
                   />
                 )}
 
-                {activeTab === 'pedidos' && (
+                {activeTab === 'pedidos' && isTenantModuleAvailable('pedidos') && (
                   <PedidosTab
                     pedidos={filteredPedidos}
                     clientes={filteredClientes}
@@ -1619,7 +1641,7 @@ export default function App() {
                   />
                 )}
 
-                {activeTab === 'financeiro' && (currentUser?.role === 'Administrador' || userPermissions.verFinanceiro) && (
+                {activeTab === 'financeiro' && isTenantModuleAvailable('financeiro') && (currentUser?.role === 'Administrador' || userPermissions.verFinanceiro) && (
                   <FinanceiroTab
                     pedidos={filteredPedidos}
                     clientes={filteredClientes}
@@ -1651,6 +1673,7 @@ export default function App() {
                     onSelectEmpresa={handleSelectEmpresa}
                     isSystemAdmin={systemAdmin}
                     moduleFlags={tenantModuleFlags}
+                    featureFlags={tenantFeatureFlags}
                     moduleConfigLoading={tenantModulesLoading}
                     moduleConfigError={tenantModulesError}
                     moduleConfigServerConfirmed={tenantModulesServerConfirmed}
@@ -1681,7 +1704,7 @@ export default function App() {
       <div className="fixed bottom-0 left-0 right-0 z-50 bg-white/95 backdrop-blur-md border-t border-slate-200/85 px-2 py-2 flex justify-start gap-1 overflow-x-auto items-center shadow-[0_-4px_12px_rgba(0,0,0,0.05)] sm:hidden">
         
         {/* Mobile Tab 1: Painel */}
-        {userPermissions.verDashboard && (
+        {userPermissions.verDashboard && isTenantModuleAvailable('relatorios') && (
           <button
             onClick={() => { setActiveTab('dashboard'); setActivePedidoToEdit(null); }}
             className={`flex shrink-0 flex-col items-center justify-center w-12 py-1 text-center transition-all cursor-pointer ${
@@ -1694,7 +1717,7 @@ export default function App() {
         )}
 
         {/* Mobile Tab 2: Representadas */}
-        {userPermissions.verRepresentadas && (
+        {userPermissions.verRepresentadas && isTenantModuleAvailable('cadastro') && (
           <button
             onClick={() => { setActiveTab('representadas'); setActivePedidoToEdit(null); }}
             className={`flex shrink-0 flex-col items-center justify-center w-12 py-1 text-center transition-all cursor-pointer ${
@@ -1707,7 +1730,7 @@ export default function App() {
         )}
 
         {/* Mobile Tab 3: Clientes */}
-        {userPermissions.verClientes && (
+        {userPermissions.verClientes && isTenantModuleAvailable('cadastro') && (
           <button
             onClick={() => { setActiveTab('clientes'); setActivePedidoToEdit(null); }}
             className={`flex shrink-0 flex-col items-center justify-center w-12 py-1 text-center transition-all cursor-pointer ${
@@ -1719,7 +1742,7 @@ export default function App() {
           </button>
         )}
 
-        {userPermissions.verLeads && (
+        {userPermissions.verLeads && isTenantModuleAvailable('crm') && (
           <button
             onClick={() => { setActiveTab('leads'); setActivePedidoToEdit(null); }}
             aria-label="Abrir CRM de prospecção"
@@ -1733,7 +1756,7 @@ export default function App() {
         )}
 
         {/* Mobile Tab 4: Produtos */}
-        {userPermissions.verProdutos && (
+        {userPermissions.verProdutos && isTenantModuleAvailable('cadastro') && (
           <button
             onClick={() => { setActiveTab('produtos'); setActivePedidoToEdit(null); }}
             className={`flex shrink-0 flex-col items-center justify-center w-12 py-1 text-center transition-all cursor-pointer ${
@@ -1746,6 +1769,7 @@ export default function App() {
         )}
 
         {/* Mobile Tab 5: Pedidos */}
+        {isTenantModuleAvailable('pedidos') && (
         <button
           onClick={() => { setActiveTab('pedidos'); }}
           className={`flex shrink-0 flex-col items-center justify-center w-12 py-1 text-center transition-all cursor-pointer ${
@@ -1755,9 +1779,10 @@ export default function App() {
           <ShoppingCart className="w-4 h-4" />
           <span className="text-[8px] font-bold mt-0.5">Pedidos</span>
         </button>
+        )}
 
         {/* Mobile Tab 5.5: Financeiro */}
-        {(currentUser?.role === 'Administrador' || userPermissions.verFinanceiro) && (
+        {(currentUser?.role === 'Administrador' || userPermissions.verFinanceiro) && isTenantModuleAvailable('financeiro') && (
           <button
             onClick={() => { setActiveTab('financeiro'); setActivePedidoToEdit(null); }}
             className={`flex shrink-0 flex-col items-center justify-center w-12 py-1 text-center transition-all cursor-pointer ${

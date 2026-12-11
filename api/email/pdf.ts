@@ -12,7 +12,7 @@ export const config = {
 };
 
 const runtimeMode = resolveOrderEmailPdfRuntimeMode(process.env);
-const emulatorProjectId = process.env.VITE_FIREBASE_PROJECT_ID || 'demo-representapro-email';
+const emulatorProjectId = process.env.VITE_FIREBASE_PROJECT_ID || 'demo-representapro-modules';
 const emulatorReady = runtimeMode === 'emulator' && /^demo-[a-z0-9-]+$/i.test(emulatorProjectId);
 const firebaseRuntimeMode = runtimeMode === 'production' || runtimeMode === 'preview-read-only' || runtimeMode === 'lab' || emulatorReady ? runtimeMode : 'disabled';
 

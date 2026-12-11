@@ -1,6 +1,6 @@
-import { MODULE_REGISTRY, isModuleEnabled } from '../../src/moduleRegistry.mjs';
+import { FEATURE_REGISTRY, MODULE_REGISTRY, isCapabilityEnabled } from '../../src/moduleRegistry.mjs';
 
-const MODULE_BY_KEY = new Map(MODULE_REGISTRY.map((module) => [module.key, module]));
+const MODULE_BY_KEY = new Map([...MODULE_REGISTRY, ...FEATURE_REGISTRY].map((module) => [module.key, module]));
 
 function bearerToken(header = '') {
   const match = /^Bearer\s+([^\s]+)$/i.exec(String(header));
@@ -60,7 +60,7 @@ export function createModuleAccessResolver({ verifyIdToken, getUserProfile, getT
     } catch {
       return { allowed: false, status: 503, code: 'authorization_unavailable' };
     }
-    if (!isModuleEnabled(config, tenantId, moduleKey)) {
+    if (!isCapabilityEnabled(config, tenantId, moduleKey)) {
       return { allowed: false, status: 403, code: 'module_disabled' };
     }
 
