@@ -14,7 +14,7 @@ export const config = {
 const runtimeMode = resolveOrderEmailPdfRuntimeMode(process.env);
 const emulatorProjectId = process.env.VITE_FIREBASE_PROJECT_ID || 'demo-representapro-email';
 const emulatorReady = runtimeMode === 'emulator' && /^demo-[a-z0-9-]+$/i.test(emulatorProjectId);
-const firebaseRuntimeMode = runtimeMode === 'production' || runtimeMode === 'preview-read-only' || emulatorReady ? runtimeMode : 'disabled';
+const firebaseRuntimeMode = runtimeMode === 'production' || runtimeMode === 'preview-read-only' || runtimeMode === 'lab' || emulatorReady ? runtimeMode : 'disabled';
 
 const firebaseAdapters = firebaseRuntimeMode === 'disabled'
   ? {
@@ -29,8 +29,10 @@ const firebaseAdapters = firebaseRuntimeMode === 'disabled'
           firestoreEmulatorHost: '127.0.0.1:8080',
         }
       : {
-          apiKey: firebasePublicConfig.apiKey,
-          projectId: firebasePublicConfig.projectId,
+          apiKey: runtimeMode === 'lab' ? process.env.VITE_FIREBASE_API_KEY || '' : firebasePublicConfig.apiKey,
+          projectId: runtimeMode === 'lab'
+            ? process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || ''
+            : firebasePublicConfig.projectId,
           authEmulatorHost: undefined,
           firestoreEmulatorHost: undefined,
         });

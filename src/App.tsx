@@ -29,6 +29,8 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Representada, Cliente, Lead, Pedido, MetaVendas, Produto, Usuario, EmpresaRepresentacao, CommissionRule } from './types';
 import { auth, isSystemAdminAccount } from './firebase-app';
 import type { TenantScope } from './firebase';
+import { createDefaultModuleFlags } from './moduleRegistry.mjs';
+import type { ModuleFlags, ModuleKey } from './moduleRegistry.mjs';
 import {
   DEMO_EMPRESA_ID,
   DEMO_REPRESENTADAS,
@@ -90,6 +92,10 @@ export default function App() {
   const [produtos, setProdutos] = useState<Produto[]>(() => isDemoMode ? DEMO_PRODUTOS : []);
   const [empresas, setEmpresas] = useState<EmpresaRepresentacao[]>(() => isDemoMode ? DEMO_EMPRESAS : []);
   const [activeEmpresaId, setActiveEmpresaId] = useState<string>(() => isDemoMode ? DEMO_EMPRESA_ID : '');
+  const [tenantModuleFlags, setTenantModuleFlags] = useState<ModuleFlags>(() => createDefaultModuleFlags());
+  const [tenantModulesLoading, setTenantModulesLoading] = useState(true);
+  const [tenantModulesError, setTenantModulesError] = useState<string | null>(null);
+  const [tenantModulesServerConfirmed, setTenantModulesServerConfirmed] = useState(false);
   const [usuarios, setUsuarios] = useState<Usuario[]>(() => isDemoMode ? DEMO_USUARIOS : []);
   const [currentUser, setCurrentUser] = useState<Usuario | null>(() => isDemoMode ? DEMO_USUARIOS[0] : null);
   const pendingProductCreates = useRef(new Map<string, Promise<{ product: Produto; created: boolean }>>());
@@ -289,6 +295,65 @@ export default function App() {
     systemAdmin,
   };
   const canManageUsers = Boolean(systemAdmin || currentUser?.role === 'Administrador' || currentUser?.permissoes?.gerenciarUsuarios);
+
+  useEffect(() => {
+    if (isDemoMode) {
+      setTenantModuleFlags(createDefaultModuleFlags());
+      setTenantModulesLoading(false);
+      setTenantModulesServerConfirmed(false);
+      return;
+    }
+    if (!authReady || !isAuthenticated || !currentUser) {
+      setTenantModuleFlags(createDefaultModuleFlags());
+      setTenantModulesLoading(!authReady);
+      setTenantModulesServerConfirmed(false);
+      return;
+    }
+
+    const tenantId = systemAdmin ? activeEmpresaId : (currentUser.empresaRepresentacaoId || '');
+    if (!tenantId || tenantId === 'all') {
+      setTenantModuleFlags(createDefaultModuleFlags());
+      setTenantModulesLoading(false);
+      setTenantModulesError(null);
+      setTenantModulesServerConfirmed(false);
+      return;
+    }
+
+    let cancelled = false;
+    let unsubscribe: (() => void) | undefined;
+    setTenantModuleFlags(createDefaultModuleFlags());
+    setTenantModulesLoading(true);
+    setTenantModulesError(null);
+    setTenantModulesServerConfirmed(false);
+    void loadFirebaseServices().then((services) => {
+      if (cancelled) return;
+      unsubscribe = services.subscribeTenantModuleConfig(tenantId, (flags, serverConfirmed) => {
+        if (cancelled) return;
+        setTenantModuleFlags(flags);
+        setTenantModulesServerConfirmed(serverConfirmed);
+        setTenantModulesLoading(!serverConfirmed);
+        if (serverConfirmed) setTenantModulesError(null);
+      }, (error) => {
+        if (cancelled) return;
+        console.warn('A configuração dos módulos não foi carregada; todos permanecem desativados.', error);
+        setTenantModuleFlags(createDefaultModuleFlags());
+        setTenantModulesServerConfirmed(false);
+        setTenantModulesLoading(false);
+        setTenantModulesError('Não foi possível confirmar os módulos desta empresa. Eles permanecem desativados.');
+      });
+    }).catch((error) => {
+      if (cancelled) return;
+      console.warn('A configuração dos módulos não foi carregada; todos permanecem desativados.', error);
+      setTenantModuleFlags(createDefaultModuleFlags());
+      setTenantModulesServerConfirmed(false);
+      setTenantModulesLoading(false);
+      setTenantModulesError('Não foi possível carregar os módulos desta empresa. Eles permanecem desativados.');
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, [isDemoMode, authReady, isAuthenticated, currentUser?.id, currentUser?.empresaRepresentacaoId, activeEmpresaId, systemAdmin]);
 
   // Initial reads are tenant-scoped in Firestore. The UI filter below is only
   // presentation; the security rules independently enforce the same boundary.
@@ -508,6 +573,12 @@ export default function App() {
 
   const handleSelectEmpresa = (id: string) => {
     if (systemAdmin || isDemoMode) setActiveEmpresaId(id);
+  };
+
+  const handleSetTenantModuleEnabled = async (tenantId: string, moduleKey: ModuleKey, enabled: boolean) => {
+    if (!systemAdmin) throw new Error('Somente o administrador do sistema pode alterar módulos.');
+    const services = await loadFirebaseServices();
+    await services.setTenantModuleEnabled(tenantId, moduleKey, enabled);
   };
 
   // --- Handlers for CRUD ---
@@ -1579,6 +1650,11 @@ export default function App() {
                     onDeleteUsuario={handleDeleteUsuario}
                     onSelectEmpresa={handleSelectEmpresa}
                     isSystemAdmin={systemAdmin}
+                    moduleFlags={tenantModuleFlags}
+                    moduleConfigLoading={tenantModulesLoading}
+                    moduleConfigError={tenantModulesError}
+                    moduleConfigServerConfirmed={tenantModulesServerConfirmed}
+                    onSetModuleEnabled={handleSetTenantModuleEnabled}
                   />
                 )}
               </Suspense>

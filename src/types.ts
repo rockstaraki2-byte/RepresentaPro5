@@ -193,6 +193,12 @@ export interface UserPermissions {
   editarPedidos?: boolean;
   excluirPedidos?: boolean;
   gerenciarUsuarios?: boolean;
+  verTabelaPrecos?: boolean;
+  verRelatorioStatusClientes?: boolean;
+  verBloqueioVenda?: boolean;
+  criarPedidosEmLote?: boolean;
+  verSubcomissoes?: boolean;
+  gerenciarPortalCliente?: boolean;
 }
 
 // User role access levels

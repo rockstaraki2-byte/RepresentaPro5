@@ -77,6 +77,35 @@ service cloud.firestore {
           && tenantId == profile().empresaRepresentacaoId);
     }
 
+    function isKnownModule(moduleKey) {
+      return moduleKey in [
+        'priceLists', 'clientStatusReport', 'creditHold',
+        'bulkOrders', 'subcommission', 'customerOrderLink'
+      ];
+    }
+
+    function tenantModuleConfigPath(tenantId) {
+      return /databases/$(database)/documents/tenantModuleConfig/$(tenantId);
+    }
+
+    // Missing, malformed, or foreign-tenant config never enables a module.
+    function moduleEnabled(tenantId, moduleKey) {
+      let configPath = tenantModuleConfigPath(tenantId);
+      return isKnownModule(moduleKey)
+        && canAccessTenant(tenantId)
+        && exists(configPath)
+        && get(configPath).data.get('schemaVersion', 0) == 1
+        && get(configPath).data.get('tenantId', '') == tenantId
+        && get(configPath).data.get('enabledModules', {}).get(moduleKey, false) == true;
+    }
+
+    // Every module-specific collection must use this function in its allow
+    // clauses in addition to the existing tenant and user-permission checks.
+    function moduleAccess(tenantId, moduleKey, permissionName) {
+      return moduleEnabled(tenantId, moduleKey)
+        && permissionEnabled(permissionName, false);
+    }
+
     function canSeeAllOrders() {
       return isSystemAdmin()
         || (activeMember() && (profile().role == 'Administrador'
@@ -198,7 +227,9 @@ service cloud.firestore {
           'verDashboard', 'verTodasVendas', 'verComissoes', 'verClientes', 'editarClientes',
           'verLeads', 'editarLeads', 'verTodosLeads',
           'verProdutos', 'editarProdutos', 'verRepresentadas', 'verFinanceiro', 'criarPedidos',
-          'editarPedidos', 'excluirPedidos', 'gerenciarUsuarios'
+          'editarPedidos', 'excluirPedidos', 'gerenciarUsuarios',
+          'verTabelaPrecos', 'verRelatorioStatusClientes', 'verBloqueioVenda',
+          'criarPedidosEmLote', 'verSubcomissoes', 'gerenciarPortalCliente'
         ])
         && permissions.get('verDashboard', false) is bool
         && permissions.get('verTodasVendas', false) is bool
@@ -215,7 +246,48 @@ service cloud.firestore {
         && permissions.get('criarPedidos', false) is bool
         && permissions.get('editarPedidos', false) is bool
         && permissions.get('excluirPedidos', false) is bool
-        && permissions.get('gerenciarUsuarios', false) is bool);
+        && permissions.get('gerenciarUsuarios', false) is bool
+        && permissions.get('verTabelaPrecos', false) is bool
+        && permissions.get('verRelatorioStatusClientes', false) is bool
+        && permissions.get('verBloqueioVenda', false) is bool
+        && permissions.get('criarPedidosEmLote', false) is bool
+        && permissions.get('verSubcomissoes', false) is bool
+        && permissions.get('gerenciarPortalCliente', false) is bool);
+    }
+
+    function validTenantModuleConfig(data, tenantId) {
+      let flags = data.get('enabledModules', {});
+      return data.keys().hasAll(['schemaVersion', 'tenantId', 'enabledModules', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['schemaVersion', 'tenantId', 'enabledModules', 'updatedAt', 'updatedBy'])
+        && data.schemaVersion == 1
+        && data.tenantId == tenantId
+        && flags is map
+        && flags.keys().hasAll([
+          'priceLists', 'clientStatusReport', 'creditHold',
+          'bulkOrders', 'subcommission', 'customerOrderLink'
+        ])
+        && flags.keys().hasOnly([
+          'priceLists', 'clientStatusReport', 'creditHold',
+          'bulkOrders', 'subcommission', 'customerOrderLink'
+        ])
+        && flags.priceLists is bool
+        && flags.clientStatusReport is bool
+        && flags.creditHold is bool
+        && flags.bulkOrders is bool
+        && flags.subcommission is bool
+        && flags.customerOrderLink is bool
+        && data.updatedAt == request.time
+        && data.updatedBy == request.auth.uid;
+    }
+
+    function validTenantModuleAudit(data, tenantId) {
+      return data.keys().hasAll(['tenantId', 'moduleKey', 'enabled', 'actorUid', 'occurredAt'])
+        && data.keys().hasOnly(['tenantId', 'moduleKey', 'enabled', 'actorUid', 'occurredAt'])
+        && data.tenantId == tenantId
+        && isKnownModule(data.moduleKey)
+        && data.enabled is bool
+        && data.actorUid == request.auth.uid
+        && data.occurredAt == request.time;
     }
 
     function validUser(data, id) {
@@ -715,6 +787,29 @@ service cloud.firestore {
         || (activeMember() && resource.data.get('id', '') == profile().empresaRepresentacaoId);
       allow create, update: if isSystemAdmin() && validCompany(request.resource.data, id);
       allow delete: if isSystemAdmin() && resource.data.id == id;
+    }
+
+    match /tenantModuleConfig/{tenantId} {
+      // Read is by exact document path. Collection scans are not allowed.
+      allow get: if canAccessTenant(tenantId);
+      allow list: if false;
+      allow create, update: if isSystemAdmin()
+        && validTenantModuleConfig(request.resource.data, tenantId);
+      allow delete: if false;
+    }
+
+    match /tenantModuleConfigAudit/{tenantId}/events/{eventId} {
+      allow get, list: if isSystemAdmin();
+      allow create: if isSystemAdmin() && validTenantModuleAudit(request.resource.data, tenantId);
+      allow update, delete: if false;
+    }
+
+    // First module collection reserved for the next price-list PR. The
+    // foundation enables reads only; its schema and writes land with that PR.
+    match /priceLists/{id} {
+      allow get, list: if resource.data.get('empresaRepresentacaoId', '') is string
+        && moduleAccess(resource.data.empresaRepresentacaoId, 'priceLists', 'verTabelaPrecos');
+      allow create, update, delete: if false;
     }
 
     match /usuarios/{id} {
