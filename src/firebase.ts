@@ -40,6 +40,7 @@ import type {
   CommissionRule,
 } from './types';
 import { prepareLeadForCreate } from './leadFirestorePayload';
+import { removeUndefinedFields } from './firestorePayload.mjs';
 import { convertLeadToCliente as runLeadConversion } from './leadConversionLogic.mjs';
 export { LeadConversionError } from './leadConversionLogic.mjs';
 import {
@@ -215,18 +216,6 @@ export enum OperationType {
   LIST = 'list',
   GET = 'get',
   WRITE = 'write',
-}
-
-function removeUndefinedFields(value: any): any {
-  if (Array.isArray(value)) return value.map(removeUndefinedFields);
-  if (value !== null && typeof value === 'object') {
-    const clean: Record<string, unknown> = {};
-    Object.keys(value).forEach((key) => {
-      if (value[key] !== undefined) clean[key] = removeUndefinedFields(value[key]);
-    });
-    return clean;
-  }
-  return value;
 }
 
 function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
@@ -619,9 +608,13 @@ export async function getPedidos(scope: TenantScope, user?: Usuario, forceServer
   }
 }
 
-export async function savePedido(ped: Pedido): Promise<void> {
+export async function savePedido(ped: Pedido, isNew = false): Promise<void> {
   try {
-    await setDoc(doc(db, 'pedidos', ped.id), removeUndefinedFields(ped));
+    const payload = removeUndefinedFields(ped);
+    await setDoc(doc(db, 'pedidos', ped.id), {
+      ...payload,
+      ...(isNew ? { criadoEm: serverTimestamp() } : {}),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'pedidos');
   }

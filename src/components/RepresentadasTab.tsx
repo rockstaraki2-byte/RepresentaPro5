@@ -27,6 +27,8 @@ import { motion, AnimatePresence } from 'motion/react';
 import CatalogViewerModal from './CatalogViewerModal';
 import { savePdfToIndexedDB, getPdfFromIndexedDB } from '../lib/pdfStorage';
 import { matchesSearch } from '../productCatalogLogic.mjs';
+import ListExportButtons from './ListExportButtons';
+import { mapRepresentedListExportRows, representedListExportColumns } from '../lib/catalogListExport';
 import { buildRepresentadaPdfRows, scopeRecordsForSelectedCompany } from '../catalogExportLogic.mjs';
 import { COMMERCIAL_CREATE_OFFLINE_MESSAGE, COMMERCIAL_SEQUENCE_PREPARATION_MESSAGE, createCommercialRecordId, formatCepInput, hasValidCep } from '../commercialCodeLogic.mjs';
 
@@ -719,9 +721,18 @@ export default function RepresentadasTab({
         )}
         </div>
 
-        <h4 className="font-serif font-bold text-base text-slate-700">
-          Parceiras Representadas ({representadasFiltradas.length})
-        </h4>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <h4 className="font-serif font-bold text-base text-slate-700">
+            Parceiras Representadas ({representadasFiltradas.length})
+          </h4>
+          {userPermissions.verRepresentadas && <ListExportButtons
+            tab="representadas"
+            title="Representadas"
+            sheetName="Representadas"
+            columns={representedListExportColumns}
+            rows={mapRepresentedListExportRows(representadasFiltradas)}
+          />}
+        </div>
 
         {representadas.length === 0 ? (
           <div className="p-8 text-center bg-white border border-slate-200 rounded-xl text-xs text-slate-400 italic">

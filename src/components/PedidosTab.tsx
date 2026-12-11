@@ -10,6 +10,7 @@ import { auth } from '../firebase';
 import type { OrderTextDraft } from '../orderTextDraft';
 import { buildOrderEmailGreeting, buildOrderEmailMailtoUrl, createOrderEmailPayload, fetchAuthorizedOrderPdf, measureSerializedRequestBytes, MAX_ORDER_EMAIL_REQUEST_BYTES, orderEmailSendFailureMessage, safeOrderEmailPdfFilename } from '../orderEmailClientLogic.mjs';
 import { buildOrderItemFromProduct, findEquivalentCatalogProduct, getCatalogSearchMatches, matchesSearch, suggestCatalogProductCode } from '../productCatalogLogic.mjs';
+import { sortOrdersNewestFirst } from '../orderListLogic.mjs';
 import { buildOrderFreightFields, calculateOrderFreightValue, calculateOrderTotal, formatOrderFreightCopyText, getOrderFreightInputValue, getOrderFreightModeLabel, type OrderFreightOption } from '../orderFreightLogic';
 import { shouldShowRepresentadaEmailInOrderCopy } from '../orderCopyLogic';
 import { buildOrderCubageFields, calculateOrderCubage, formatVolumeM3, MANUAL_CUBAGE_VALIDATION_MESSAGE, parseBrazilianDecimal } from '../orderCubageLogic.mjs';
@@ -1188,7 +1189,7 @@ ${empresaNome}`;
   };
 
   // Filter orders based on queries
-  const pedidosFiltrados = pedidos.filter(p => {
+  const pedidosFiltrados = sortOrdersNewestFirst(pedidos.filter(p => {
     const cli = clientes.find(c => c.id === p.clienteId);
     const rep = representadas.find(r => r.id === p.representadaId);
     
@@ -1205,7 +1206,7 @@ ${empresaNome}`;
     const matchesRepresentada = filterRepresentadaId === 'Todos' || p.representadaId === filterRepresentadaId;
 
     return matchesSearch && matchesStatus && matchesDataDe && matchesDataAte && matchesRepresentada;
-  });
+  }));
 
   const subtotalProdutosForm = useMemo(() => {
     return itens.reduce((sum, item) => sum + item.totalItem, 0);

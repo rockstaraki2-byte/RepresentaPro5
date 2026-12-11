@@ -92,6 +92,8 @@ export type PedidoStatus = 'Rascunho' | 'Pendente' | 'Faturado' | 'Pago' | 'Canc
 export interface Pedido {
   id: string;
   numeroPedido: string;
+  /** Firestore creation timestamp; absent on legacy orders. */
+  criadoEm?: string | Date | { toDate?: () => Date; toMillis?: () => number };
   clienteId: string;
   representadaId: string;
   dataPedido: string; // YYYY-MM-DD

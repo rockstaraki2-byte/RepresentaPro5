@@ -780,9 +780,14 @@ export default function App() {
   // Pedidos
   const handleAddPedido = async (pedido: Pedido) => {
     const targetEmpId = systemAdmin && activeEmpresaId === 'all' ? (empresas[0]?.id || '') : (currentUser?.empresaRepresentacaoId || activeEmpresaId);
-    const withEmp = { ...pedido, empresaRepresentacaoId: targetEmpId, createdByUserId: auth.currentUser?.uid };
+    const withEmp = {
+      ...pedido,
+      criadoEm: new Date().toISOString(),
+      empresaRepresentacaoId: targetEmpId,
+      createdByUserId: auth.currentUser?.uid,
+    };
     setPedidos([withEmp, ...pedidos]);
-    if (!isDemoMode) await (await loadFirebaseServices()).savePedido(withEmp);
+    if (!isDemoMode) await (await loadFirebaseServices()).savePedido(withEmp, true);
   };
   const handleEditPedido = async (pedido: Pedido) => {
     const existing = pedidos.find(p => p.id === pedido.id);
